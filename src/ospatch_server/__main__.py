@@ -30,7 +30,6 @@ def main() -> int:
         config = load_config()
         db_path = config.resolve(config.database.path)
         if command == "check-config":
-            config.read_admin_token()
             return 0
         if command == "health":
             return health(config.server.host, config.server.port)
@@ -50,7 +49,7 @@ def main() -> int:
         logging_config = log_config(
             PROJECT_ROOT / "log", config.server.log_level, config.log.max_size_mb, config.log.backup_count
         )
-        app = create_app(config, db.Database(db_path), config.read_admin_token())
+        app = create_app(config, db.Database(db_path))
     except (OSError, ValueError, sqlite3.Error, db.DatabaseError) as exc:
         print(f"오류: {exc}", file=sys.stderr)
         return 2

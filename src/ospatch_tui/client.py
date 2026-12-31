@@ -10,14 +10,11 @@ class ApiError(Exception):
 
 
 class AdminClient:
-    def __init__(self, base_url: str, token: str, transport: httpx.AsyncBaseTransport | None = None):
+    def __init__(self, base_url: str):
         actor = os.environ.get("SUDO_USER") or getpass.getuser()
         self._http = httpx.AsyncClient(
-            base_url=base_url, timeout=15, trust_env=False, transport=transport,
-            headers={
-                "Authorization": f"Bearer {token}",
-                "X-Ospatch-Actor": quote(actor)[:100],
-            },
+            base_url=base_url, timeout=15, trust_env=False,
+            headers={"X-Ospatch-Actor": quote(actor)[:100]},
         )
 
     async def _call(self, method: str, path: str, **kwargs):

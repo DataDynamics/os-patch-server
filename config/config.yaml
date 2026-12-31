@@ -1,5 +1,4 @@
 # OS Patch Server 설정. 상대 경로는 프로젝트 루트 기준이다.
-# 관리자 토큰은 이 파일에 쓰지 않고 별도 파일로 관리한다.
 
 server:
   host: 0.0.0.0
@@ -13,11 +12,12 @@ log:
 
 database:
   # SQLite 파일. NFS 같은 네트워크 디스크가 아닌 로컬 디스크에 둔다.
-  path: var/data/ospatch.db
+  path: db/ospatch.db
 
 admin:
-  # TUI가 사용하는 관리자 토큰. bin/install.sh가 생성한다.
-  token_file: var/secrets/admin.token
+  # 관리자 기능에는 로그인이 없으므로 접속 IP로만 제한한다. 기본값은 Patch Server 자신이다.
+  # 여기에 추가한 주소에서는 누구나 서버 승인과 폐기를 할 수 있다.
+  allowed_cidrs: ["127.0.0.1/32", "::1/128"]
 
 enrollment:
   # 이 대역의 서버는 관리자 승인 없이 등록된다. 예: ["10.10.0.0/16"]

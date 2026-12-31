@@ -11,14 +11,15 @@ from ospatch_server.app import create_app  # noqa: E402
 from ospatch_server.config import Config, load_config  # noqa: E402
 from ospatch_server.db import Database, migrate  # noqa: E402
 
-ADMIN = {"Authorization": "Bearer admin-secret", "X-Ospatch-Actor": "tester"}
+ADMIN = {"X-Ospatch-Actor": "tester"}
 
 
 @pytest.fixture
 def client(tmp_path):
     migrate(tmp_path / "test.db")
     config = Config.model_validate({"agent": {"poll_timeout_seconds": 1}})
-    with TestClient(create_app(config, Database(tmp_path / "test.db"), "admin-secret")) as test_client:
+    app = create_app(config, Database(tmp_path / "test.db"))
+    with TestClient(app, client=("127.0.0.1", 50000)) as test_client:
         yield test_client
 
 
@@ -61,8 +62,10 @@ def test_lifecycle(client):
     assert again.status_code == 201 and again.json()["host_id"] == host
 
 
-def test_admin_requires_token(client):
-    assert client.get("/admin/v1/hosts", headers={"Authorization": "Bearer x"}).status_code == 401
+def test_admin_is_limited_by_address(client):
+    remote = TestClient(client.app, client=("10.0.0.5", 50000))
+    assert remote.get("/admin/v1/hosts").status_code == 403
+    assert client.get("/admin/v1/hosts").status_code == 200
 
 
 def test_default_config_is_valid():

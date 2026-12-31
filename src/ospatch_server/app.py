@@ -1,6 +1,5 @@
 import asyncio
 import logging
-import secrets
 import sqlite3
 import uuid
 from contextlib import asynccontextmanager
@@ -31,7 +30,7 @@ def client_ip(request: Request) -> str | None:
 ClientIp = Annotated[str | None, Depends(client_ip)]
 
 
-def create_app(config: Config, database: Database, admin_token: str) -> FastAPI:
+def create_app(config: Config, database: Database) -> FastAPI:
     notifier = Notifier()
     presence = Presence()
 
@@ -75,9 +74,9 @@ def create_app(config: Config, database: Database, admin_token: str) -> FastAPI:
             "요청 거부: %s %s, %s, 접속 IP %s", request.method, request.url.path, exc, client_ip(request))
         return JSONResponse({"detail": exc.message}, status_code=exc.status)
 
-    def require_admin(cred: Credentials) -> None:
-        if not secrets.compare_digest(cred.credentials.encode(), admin_token.encode()):
-            raise HTTPException(401, "관리자 토큰이 올바르지 않습니다")
+    def require_admin(ip: ClientIp) -> None:
+        if not service.in_networks(config.admin.allowed_cidrs, ip):
+            raise service.ServiceError(403, "관리자 기능이 허용되지 않은 주소입니다")
 
     @app.get("/healthz")
     def healthz():

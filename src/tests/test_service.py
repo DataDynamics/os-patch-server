@@ -157,6 +157,15 @@ def test_auto_approve(database):
     assert enroll(database, request(), auto_approve_cidrs=network)["status"] == "approved"
 
 
+@pytest.mark.parametrize("ip, allowed", [
+    ("127.0.0.1", True), ("::ffff:127.0.0.1", True), ("::1", True),
+    ("10.0.0.5", False), ("testclient", False), ("", False), (None, False),
+])
+def test_in_networks(ip, allowed):
+    networks = [ip_network("127.0.0.1/32"), ip_network("::1/128")]
+    assert service.in_networks(networks, ip) is allowed
+
+
 @pytest.mark.parametrize("sql", ["DELETE FROM audit_logs", "UPDATE audit_logs SET actor = 'x'"])
 def test_audit_is_append_only(database, sql):
     enroll(database, request())

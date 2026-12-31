@@ -27,11 +27,13 @@ class LogConfig(Section):
 
 
 class DatabaseConfig(Section):
-    path: Path = Path("var/data/ospatch.db")
+    path: Path = Path("db/ospatch.db")
 
 
 class AdminConfig(Section):
-    token_file: Path = Path("var/secrets/admin.token")
+    allowed_cidrs: list[IPv4Network | IPv6Network] = [
+        IPv4Network("127.0.0.1/32"), IPv6Network("::1/128")
+    ]
 
 
 class EnrollmentConfig(Section):
@@ -61,13 +63,6 @@ class Config(Section):
     @staticmethod
     def resolve(path: Path) -> Path:
         return path if path.is_absolute() else PROJECT_ROOT / path
-
-    def read_admin_token(self) -> str:
-        path = self.resolve(self.admin.token_file)
-        token = path.read_text(encoding="utf-8").strip()
-        if not token:
-            raise ValueError(f"관리자 토큰 파일이 비어 있습니다: {path}")
-        return token
 
 
 def load_config(path: str | Path | None = None) -> Config:

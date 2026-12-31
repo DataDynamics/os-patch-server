@@ -43,12 +43,14 @@ def _audit(db: Connection, actor: str, action: str, host_id: str, hostname: str,
     )
 
 
-def _auto_approved(cidrs, ip: str | None) -> bool:
+def in_networks(networks, ip: str | None) -> bool:
     try:
         address = ip_address(ip or "")
     except ValueError:
         return False
-    return any(address in network for network in cidrs)
+    # IPv6 소켓으로 들어온 IPv4 접속(::ffff:10.0.0.1)은 IPv4로 비교한다.
+    address = getattr(address, "ipv4_mapped", None) or address
+    return any(address in network for network in networks)
 
 
 def enroll(db: Connection, req: dict, ip: str | None, auto_approve_cidrs=()) -> dict:
@@ -61,7 +63,7 @@ def enroll(db: Connection, req: dict, ip: str | None, auto_approve_cidrs=()) -> 
             f"이미 등록된 machine-id입니다(호스트명: {host['hostname']}). 재설치한 서버라면 "
             "TUI에서 토큰을 초기화하고, 복제한 VM이라면 machine-id를 새로 만드십시오.",
         )
-    status = APPROVED if _auto_approved(auto_approve_cidrs, ip) else PENDING
+    status = APPROVED if in_networks(auto_approve_cidrs, ip) else PENDING
     values = {key: req[key] for key in IDENTITY}
     values.update(machine_id=req["machine_id"], status=status, ip=ip, now=timestamp())
     if host:

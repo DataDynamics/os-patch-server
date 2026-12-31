@@ -145,7 +145,7 @@ Server의 Python 의존성은 wheel로 묶어 설치 번들에 포함한다. 설
 ### 5.1 설정
 
 - Server와 TUI 설정은 `config/config.yaml` 하나로 관리한다. 알 수 없는 키가 있으면 시작하지 않는다.
-- 관리자 토큰은 설정 파일에 쓰지 않고 `var/secrets/`의 파일로 관리한다.
+- DB 파일은 `db/ospatch.db`, 로그는 `log/`에 둔다.
 - Agent의 수집 주기 등은 Server가 poll 응답으로 전달한다. 대상 서버에는 접속 주소와 토큰만 둔다. OS 기본 Python에는 YAML 라이브러리가 없어 `agent.conf`는 INI 형식을 쓴다.
 
 ## 6. Agent
@@ -523,7 +523,7 @@ erDiagram
 
 ### 수용하는 위험
 
-- 관리망의 통신을 가로채거나 변조할 수 있는 사람은 관리자 비밀번호와 토큰을 얻거나, 작업과 RPM을 바꿔 **대상 서버에서 root 권한으로 코드를 실행할 수 있다.** 토큰과 SHA-256은 이를 막지 못한다.
+- 관리망의 통신을 가로채거나 변조할 수 있는 사람은 Agent 토큰을 얻거나, 작업과 RPM을 바꿔 **대상 서버에서 root 권한으로 코드를 실행할 수 있다.** 토큰과 SHA-256은 이를 막지 못한다.
 - Patch Server나 업로드 권한이 침해되면 모든 대상 서버로 피해가 퍼질 수 있다.
 - 변조된 RPM이 반입되어도 자동으로 탐지하지 못한다.
 
@@ -546,7 +546,7 @@ TLS는 앞단 프록시와 Agent의 `server` 주소 설정으로, GPG 검증은 
 | Repo Manager | O | | | O | |
 | Admin | O | | | | O |
 
-역할은 대상 그룹별로 부여할 수 있다. 운영 그룹의 작업은 요청자가 스스로 승인할 수 없다. M1에서는 관리자 토큰 하나로 인증하며, 감사 로그의 작업자는 TUI를 실행한 OS 계정명을 **그대로 신뢰한 참고값**이다. 로컬 계정과 역할은 M5에서 추가한다.
+역할은 대상 그룹별로 부여할 수 있다. 운영 그룹의 작업은 요청자가 스스로 승인할 수 없다. 현재는 로그인이 없으며 관리자 API는 접속 IP(`admin.allowed_cidrs`, 기본값은 Patch Server 자신)로만 제한한다. 따라서 Patch Server에 로그인할 수 있는 모든 OS 계정이 관리자 기능을 쓸 수 있다. 앞단에 프록시를 두면 모든 접속이 프록시 주소로 보이므로 프록시에서 `/admin/` 경로를 차단해야 한다. 감사 로그의 작업자는 TUI를 실행한 OS 계정명을 **그대로 신뢰한 참고값**이다. 로컬 계정과 역할은 M5에서 추가한다.
 
 ## 13. 장애 처리
 
@@ -559,7 +559,7 @@ TLS는 앞단 프록시와 Agent의 `server` 주소 설정으로, GPG 검증은 
 | Server 디스크 부족 | 새 반입과 업로드 차단, 이력 기록용 공간은 별도 확보 |
 | Server 유실 | DB, RPM 저장소, 설정 백업으로 복구 |
 
-DB는 `bin/backup.sh`로 실행 중에 백업한다. 파일을 직접 복사하면 WAL의 최신 내용이 빠질 수 있다. RPM 저장소와 `config/`, `var/secrets/`도 함께 백업한다. 복구 절차는 릴리스 전에 실제로 시험한다.
+DB는 `bin/backup.sh`로 실행 중에 백업한다. 파일을 직접 복사하면 WAL의 최신 내용이 빠질 수 있다. RPM 저장소와 `config/`도 함께 백업한다. 복구 절차는 릴리스 전에 실제로 시험한다.
 
 ## 14. 기능 우선순위
 
@@ -587,8 +587,9 @@ os-patch-server/
 │   ├── ospatch_agent/      # Python 3.6 호환
 │   ├── packaging/agent/    # RPM spec, systemd unit
 │   └── tests/
+├── db/                     # SQLite DB 파일. Git 제외
 ├── log/                    # server.log, console.log. Git 제외
-└── var/                    # 실행 중 생성(DB, 백업, PID, 토큰, 가상환경), Git 제외
+└── var/                    # 실행 중 생성(백업, PID, 가상환경), Git 제외
 ```
 
 Server와 Agent는 지원 Python 버전이 다르므로 코드를 직접 공유하지 않는다. Server는 현재와 직전 버전의 Agent 프로토콜을 지원한다.

@@ -14,8 +14,9 @@
 | `src/` | 소스 코드, RPM spec, 테스트 |
 | `package/` | 폐쇄망 설치용 wheel, RPM |
 | `design/` | 설계 문서 |
+| `db/` | SQLite DB 파일. Git 제외 |
 | `log/` | `server.log`(서버 로그, 크기별 자동 교체), `console.log`(시작 오류). Git 제외 |
-| `var/` | 실행 중 생성되는 파일(DB, 백업, PID, 토큰, 가상환경). Git 제외 |
+| `var/` | 실행 중 생성되는 파일(백업, PID, 가상환경). Git 제외 |
 
 ## Server 설치
 
@@ -26,6 +27,8 @@ bin/install.sh
 bin/start.sh
 bin/tui.sh
 ```
+
+TUI에는 로그인이 없다. 관리자 기능은 Patch Server 자신에서 온 접속만 허용하므로, SSH로 접속해 실행한다. 다른 주소를 허용하려면 `config.yaml`의 `admin.allowed_cidrs`에 추가한다.
 
 | 스크립트 | 기능 |
 |---|---|
@@ -60,7 +63,7 @@ HTTP API 테스트는 `package/requirements.txt`의 패키지가 있어야 실�
 
 ```bash
 bin/stop.sh
-rm -f var/data/ospatch.db-wal var/data/ospatch.db-shm
-cp var/backup/ospatch-<시각>.db var/data/ospatch.db
+rm -f db/ospatch.db-wal db/ospatch.db-shm
+cp var/backup/ospatch-<시각>.db db/ospatch.db
 bin/start.sh
 ```
