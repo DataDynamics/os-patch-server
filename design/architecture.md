@@ -587,7 +587,8 @@ os-patch-server/
 │   ├── ospatch_agent/      # Python 3.6 호환
 │   ├── packaging/agent/    # RPM spec, systemd unit
 │   └── tests/
-└── var/                    # 실행 중 생성(DB, 백업, 로그, PID, 토큰, 가상환경), Git 제외
+├── log/                    # server.log, console.log. Git 제외
+└── var/                    # 실행 중 생성(DB, 백업, PID, 토큰, 가상환경), Git 제외
 ```
 
 Server와 Agent는 지원 Python 버전이 다르므로 코드를 직접 공유하지 않는다. Server는 현재와 직전 버전의 Agent 프로토콜을 지원한다.

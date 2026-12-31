@@ -21,6 +21,11 @@ class ServerConfig(Section):
     log_level: Literal["debug", "info", "warning", "error"] = "info"
 
 
+class LogConfig(Section):
+    max_size_mb: int = Field(50, ge=1)
+    backup_count: int = Field(10, ge=1)
+
+
 class DatabaseConfig(Section):
     path: Path = Path("var/data/ospatch.db")
 
@@ -46,6 +51,7 @@ class TuiConfig(Section):
 
 class Config(Section):
     server: ServerConfig = ServerConfig()
+    log: LogConfig = LogConfig()
     database: DatabaseConfig = DatabaseConfig()
     admin: AdminConfig = AdminConfig()
     enrollment: EnrollmentConfig = EnrollmentConfig()

@@ -9,7 +9,7 @@ compgen -G "$ROOT/package/wheels/*.whl" >/dev/null ||
     die "package/wheels가 비어 있습니다. 인터넷이 되는 PC에서 bin/download-packages.sh를 실행하십시오."
 
 umask 077
-mkdir -p "$ROOT"/var/{run,log,secrets}
+mkdir -p "$ROOT"/var/{run,secrets} "$ROOT/log"
 [[ -x "$PYTHON" ]] || "$BASE_PYTHON" -m venv "$VENV"
 "$PYTHON" -m pip install --quiet --disable-pip-version-check --no-index \
     --find-links "$ROOT/package/wheels" -r "$ROOT/package/requirements.txt"

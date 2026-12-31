@@ -14,7 +14,8 @@
 | `src/` | 소스 코드, RPM spec, 테스트 |
 | `package/` | 폐쇄망 설치용 wheel, RPM |
 | `design/` | 설계 문서 |
-| `var/` | 실행 중 생성되는 파일(DB, 백업, 로그, PID, 토큰, 가상환경). Git 제외 |
+| `log/` | `server.log`(서버 로그, 크기별 자동 교체), `console.log`(시작 오류). Git 제외 |
+| `var/` | 실행 중 생성되는 파일(DB, 백업, PID, 토큰, 가상환경). Git 제외 |
 
 ## Server 설치
 
@@ -42,6 +43,8 @@ sudo dnf install --nogpgcheck ./ospatch-agent-0.1.0-1.el9.noarch.rpm   # CentOS 
 sudo ospatch-agent enroll --server http://<Patch Server>:8080
 sudo systemctl enable --now ospatch-agent
 ```
+
+Agent 로그는 대상 서버에서 `journalctl -u ospatch-agent`로 확인한다.
 
 TUI에서 서버를 선택하고 `a`로 승인하면 인벤토리가 수집된다.
 

@@ -1,4 +1,6 @@
 /var/
+/log/*
+!/log/.gitkeep
 /package/wheels/*
 /package/rpms/*
 /package/agent/*

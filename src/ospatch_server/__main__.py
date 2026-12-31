@@ -7,6 +7,7 @@ from datetime import datetime
 
 from . import db
 from .config import PROJECT_ROOT, load_config
+from .logs import log_config
 
 
 def health(host: str, port: int) -> int:
@@ -46,12 +47,16 @@ def main() -> int:
 
         from .app import create_app
 
+        logging_config = log_config(
+            PROJECT_ROOT / "log", config.server.log_level, config.log.max_size_mb, config.log.backup_count
+        )
         app = create_app(config, db.Database(db_path), config.read_admin_token())
     except (OSError, ValueError, sqlite3.Error, db.DatabaseError) as exc:
         print(f"오류: {exc}", file=sys.stderr)
         return 2
     uvicorn.run(
         app, host=config.server.host, port=config.server.port, log_level=config.server.log_level,
+        log_config=logging_config,
         # 자동 승인이 접속 IP를 기준으로 하므로 위조 가능한 X-Forwarded-For를 믿지 않는다.
         proxy_headers=False, access_log=config.server.log_level == "debug",
         timeout_graceful_shutdown=5,

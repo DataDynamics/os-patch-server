@@ -6,6 +6,11 @@ server:
   port: 8080
   log_level: info            # debug, info, warning, error
 
+log:
+  # log/server.log가 이 크기를 넘으면 server.log.1, .2 순으로 교체한다.
+  max_size_mb: 50
+  backup_count: 10
+
 database:
   # SQLite 파일. NFS 같은 네트워크 디스크가 아닌 로컬 디스크에 둔다.
   path: var/data/ospatch.db

@@ -6,7 +6,9 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 VENV="$ROOT/var/venv"
 PYTHON="$VENV/bin/python"
 PID_FILE="$ROOT/var/run/server.pid"
-LOG_FILE="$ROOT/var/log/server.log"
+LOG_FILE="$ROOT/log/server.log"
+# 로그 설정 전에 발생한 오류처럼 표준 출력으로 나온 내용을 남긴다.
+CONSOLE_LOG="$ROOT/log/console.log"
 export OSPATCH_CONFIG="${OSPATCH_CONFIG:-$ROOT/config/config.yaml}"
 export PYTHONPATH="$ROOT/src"
 export PYTHONUTF8=1

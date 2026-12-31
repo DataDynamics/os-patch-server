@@ -18,7 +18,7 @@ from .notifier import Notifier
 from .presence import Presence
 
 PRESENCE_FLUSH_SECONDS = 30
-log = logging.getLogger("uvicorn.error")
+log = logging.getLogger("ospatch")
 
 bearer = HTTPBearer()
 Credentials = Annotated[HTTPAuthorizationCredentials, Depends(bearer)]
@@ -71,6 +71,8 @@ def create_app(config: Config, database: Database, admin_token: str) -> FastAPI:
 
     @app.exception_handler(service.ServiceError)
     async def handle_service_error(request: Request, exc: service.ServiceError):
+        log.warning(
+            "요청 거부: %s %s, %s, 접속 IP %s", request.method, request.url.path, exc, client_ip(request))
         return JSONResponse({"detail": exc.message}, status_code=exc.status)
 
     def require_admin(cred: Credentials) -> None:
@@ -88,8 +90,10 @@ def create_app(config: Config, database: Database, admin_token: str) -> FastAPI:
     @app.post("/agent/v1/enroll", status_code=201)
     def enroll(req: schemas.EnrollRequest, ip: ClientIp) -> schemas.EnrollResponse:
         with database.write() as db:
-            return service.enroll(
+            result = service.enroll(
                 db, req.model_dump(), ip, config.enrollment.auto_approve_cidrs)
+        log.info("서버 등록: %s (%s), 상태 %s", req.hostname, ip, result["status"])
+        return result
 
     @app.post("/agent/v1/poll")
     async def poll(req: schemas.PollRequest, cred: Credentials, ip: ClientIp) -> schemas.PollResponse:
@@ -125,6 +129,7 @@ def create_app(config: Config, database: Database, admin_token: str) -> FastAPI:
     def put_inventory(req: schemas.InventoryRequest, cred: Credentials) -> None:
         with database.write() as db:
             service.save_inventory(db, cred.credentials, req.model_dump())
+        log.info("인벤토리 저장: %s, 패키지 %d개", req.hostname, len(req.packages))
 
     # 관리자 API
 
@@ -158,6 +163,7 @@ def create_app(config: Config, database: Database, admin_token: str) -> FastAPI:
     ) -> None:
         with database.write() as db:
             service.host_action(db, str(host_id), action, x_ospatch_actor, ip)
+        log.info("관리자 작업: %s, 서버 %s, 작업자 %r", action, host_id, x_ospatch_actor)
         notifier.notify(str(host_id))
 
     @app.get("/admin/v1/audit", dependencies=admin)
