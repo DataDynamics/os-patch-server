@@ -1,6 +1,8 @@
 /var/
 /db/*
 !/db/.gitkeep
+/repo/*
+!/repo/.gitkeep
 /log/*
 !/log/.gitkeep
 /package/wheels/*

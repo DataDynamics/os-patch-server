@@ -73,8 +73,8 @@ def test_accepted_job_is_unfinished_before_runner_starts(directory, monkeypatch)
 
     monkeypatch.setattr(jobs.subprocess, "run", lambda args, **kw: calls.append(args) or Done())
     spec = {"id": ID, "type": "patch.plan", "params": {}}
-    jobs.accept(spec)
-    jobs.accept(spec)
+    jobs.accept(spec, "http://s")
+    jobs.accept(spec, "http://s")
     assert len(calls) == 1 and jobs.unfinished() == [ID]
 
 
@@ -93,4 +93,4 @@ def test_job_runs_only_once(directory, monkeypatch):
 
 def test_accept_rejects_path_like_id():
     with pytest.raises(ValueError):
-        jobs.accept({"id": "../../etc", "type": "patch.plan", "params": {}})
+        jobs.accept({"id": "../../etc", "type": "patch.plan", "params": {}}, "http://s")

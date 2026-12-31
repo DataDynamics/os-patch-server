@@ -44,6 +44,10 @@ class AdminClient:
     async def action(self, host_id: str, action: str) -> None:
         await self._call("POST", f"/admin/v1/hosts/{host_id}/{action}")
 
+    async def snapshots(self, host_id: str | None = None) -> list[dict]:
+        return await self._call(
+            "GET", "/admin/v1/snapshots", params={"host_id": host_id} if host_id else {})
+
     async def create_plan(self, host_id: str, request: dict) -> str:
         return (await self._call("POST", f"/admin/v1/hosts/{host_id}/plans", json=request))["id"]
 

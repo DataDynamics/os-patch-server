@@ -7,7 +7,7 @@ from textual.widgets import DataTable, Footer, Header, Input, Static
 
 from .client import AdminClient, ApiError
 from .common import ConfirmScreen, fill, local_time
-from .jobs import JobScreen, JobsScreen, PlanScreen
+from .jobs import JobScreen, JobsScreen, PlanScreen, SnapshotsScreen
 
 STATUS = {
     "pending": ("승인 대기", "yellow"), "approved": ("승인", "green"), "retired": ("폐기", "dim"),
@@ -62,7 +62,12 @@ class ActionScreen(Screen):
         host = self.current_host()
         if host is None:
             return
-        request = await self.app.push_screen_wait(PlanScreen(host))
+        try:
+            snapshots = await self.app.client.snapshots(host["id"])
+        except ApiError as exc:
+            self.notify(str(exc), severity="error", markup=False)
+            return
+        request = await self.app.push_screen_wait(PlanScreen(host, snapshots))
         if request is None:
             return
         try:
@@ -94,6 +99,7 @@ class ActionScreen(Screen):
 class HostsScreen(ActionScreen):
     BINDINGS = [
         Binding("j", "jobs", "작업 이력"),
+        Binding("s", "snapshots", "스냅샷"),
         Binding("l", "audit", "감사 로그"),
         Binding("q", "app.quit", "종료"),
     ]
@@ -162,6 +168,9 @@ class HostsScreen(ActionScreen):
 
     def action_jobs(self) -> None:
         self.app.push_screen(JobsScreen())
+
+    def action_snapshots(self) -> None:
+        self.app.push_screen(SnapshotsScreen())
 
     def action_audit(self) -> None:
         self.app.push_screen(AuditScreen())
@@ -268,6 +277,7 @@ class PatchApp(App):
     #dialog { width: 76; max-height: 100%; height: auto; padding: 1 2; border: thick $warning; background: $surface; }
     #dialog Horizontal { height: auto; margin-top: 1; align-horizontal: right; }
     #dialog Button { margin-left: 2; }
+    #dialog SelectionList { height: auto; max-height: 6; }
     #events { height: auto; max-height: 11; padding: 0 1; }
     """
 

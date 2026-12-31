@@ -2,8 +2,10 @@
 
 실행 중 Python이나 Agent 자신이 업데이트될 수 있으므로 필요한 모듈을 시작할 때 모두 불러온다.
 """
+import glob
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -54,6 +56,17 @@ def failed_units():
     return {line.split()[0] for line in result.stdout.splitlines() if line.strip()}
 
 
+def clean_cache(keep):
+    """다른 스냅샷의 메타데이터 캐시를 지운다. 스냅샷마다 이름이 달라 그대로 두면 계속 쌓인다."""
+    for path in glob.glob("/var/cache/dnf/ospatch-*") + glob.glob("/var/cache/yum/*/*/ospatch-*"):
+        if any(os.path.basename(path).startswith(name) for name in keep):
+            continue
+        if os.path.isdir(path):
+            shutil.rmtree(path, ignore_errors=True)
+        else:
+            os.unlink(path)
+
+
 def helper_command():
     directory = os.path.dirname(os.path.abspath(__file__))
     try:
@@ -92,6 +105,10 @@ class Job:
 
     def _run_helper(self, before, units_before, log):
         apply = self.spec["type"] == "patch.apply"
+        sources = [dict(source, url=self.spec["server"] + source["path"])
+                   for source in self.spec["params"].get("sources", [])]
+        clean_cache([source["id"] for source in sources])
+        request = dict(self.spec["params"], sources=sources)
         process = subprocess.Popen(
             helper_command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log,
             universal_newlines=True, cwd="/", env=dict(os.environ, LC_ALL="C.UTF-8"
@@ -102,7 +119,7 @@ class Job:
         plan = None
         installing = False
         try:
-            process.stdin.write(json.dumps(self.spec["params"]) + "\n")
+            process.stdin.write(json.dumps(request) + "\n")
             process.stdin.flush()
             for line in process.stdout:
                 message = json.loads(line)

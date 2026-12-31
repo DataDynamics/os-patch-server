@@ -3,7 +3,7 @@
 폐쇄망의 CentOS 7, Rocky 8/9/10 서버에 보안 패치를 일괄 적용하는 서버와 Agent.
 설계는 [design/architecture.md](design/architecture.md)를 참고한다.
 
-현재 구현 범위는 **M1(Agent 등록, 승인, 인벤토리)**과 **M2(한 서버의 패치 미리 보기, 설치, 이력)**이다. RPM 업로드(M3), 일괄 배포와 재부팅(M4)은 아직 없다.
+현재 구현 범위는 **M1(Agent 등록, 승인, 인벤토리)**, **M2(한 서버의 패치 미리 보기, 설치, 이력)**, **M3(미러, ISO, RPM 파일 반입과 배포)**이다. 일괄 배포와 재부팅(M4)은 아직 없다.
 
 ## 디렉터리
 
@@ -15,6 +15,7 @@
 | `package/` | 폐쇄망 설치용 wheel, RPM |
 | `design/` | 설계 문서 |
 | `db/` | SQLite DB 파일. Git 제외 |
+| `repo/` | 반입한 RPM(`config.yaml`의 `repo.path`). Git 제외 |
 | `log/` | `server.log`(서버 로그, 크기별 자동 교체), `console.log`(시작 오류). Git 제외 |
 | `var/` | 실행 중 생성되는 파일(백업, PID, 가상환경). Git 제외 |
 
@@ -35,7 +36,8 @@ TUI에는 로그인이 없다. 관리자 기능은 Patch Server 자신에서 온
 | `server-start.sh`, `server-stop.sh`, `server-restart.sh` | 시작(DB 스키마 갱신 포함), 중지, 재시작 |
 | `server-status.sh` | 상태 확인. 종료 코드 0 정상, 1 응답 이상, 3 중지 |
 | `tui.sh` | 관리 화면 |
-| `server-backup.sh` | DB 백업. 실행 중에도 가능하며 `var/backup/`에 저장 |
+| `server-repo.sh` | RPM 반입, 스냅샷 목록과 삭제 |
+| `server-backup.sh` | DB 백업. 실행 중에도 가능하며 `var/backup/`에 저장. `repo/`는 포함하지 않으므로 반입 원본을 따로 보관 |
 | `server-install.sh` | 폐쇄망 설치 |
 | `download-packages.sh`, `build-agent.sh` | 외부 PC에서 wheel 다운로드, Agent RPM 빌드 |
 
@@ -60,19 +62,50 @@ Agent 로그는 대상 서버에서 `journalctl -u ospatch-agent`로 확인한�
 
 TUI에서 서버를 선택하고 `a`로 승인하면 인벤토리가 수집된다.
 
+## RPM 반입
+
+반입한 RPM은 변경되지 않는 **스냅샷**이 된다. 같은 스냅샷을 쓰면 개발에서 확인한 버전이 운영에도 그대로 설치된다. Patch Server에 `rpm` 명령이 있어야 한다.
+
+```bash
+# 배포판 ISO (root 권한 필요)
+sudo bin/server-repo.sh import Rocky-9.4-x86_64-dvd.iso --os rocky --version 9 --name rocky9-base
+# 미러 디렉터리 (하위의 repodata를 모두 찾는다)
+bin/server-repo.sh import /mnt/usb/rocky9 --os rocky --version 9 --name rocky9-20270105
+# 사내 RPM. 서명이 없어도 된다
+bin/server-repo.sh import ./rpms --os any --version any --name inhouse-1
+
+bin/server-repo.sh list
+bin/server-repo.sh delete rocky9-base
+```
+
+미러는 인터넷에 연결된 같은 버전의 OS에서 메타데이터까지 받는다.
+
+```bash
+dnf reposync --download-metadata --repoid baseos --repoid appstream -p /mnt/usb/rocky9    # Rocky 8 이상
+reposync -l -m --download-metadata -r base -r updates -p /mnt/usb/centos7                 # CentOS 7
+```
+
+- 파일마다 SHA-256을 메타데이터와 비교하고, 손상되거나 빠진 파일이 있으면 반입하지 않는다.
+- **증분 반입:** 새 메타데이터와 새로 추가된 RPM만 옮겨도 된다. 이전에 반입해 아직 삭제하지 않은 스냅샷의 RPM은 자동으로 재사용한다.
+- `--newest-only`로 최신 버전만 받았다면 메타데이터에 있는 옛 버전이 없으므로 `--allow-missing`을 붙인다.
+- 같은 RPM은 스냅샷 수와 관계없이 한 번만 저장한다. 스냅샷 이름은 삭제해도 다시 쓸 수 없다.
+- 사내 RPM을 다시 빌드했으면 Release 값을 올린다. 버전이 같고 내용이 다르면 반입하지 않는다.
+- 반입한 RPM은 11111 포트에 접속할 수 있는 모든 서버가 인증 없이 내려받을 수 있다.
+
 ## 패치 설치
 
 TUI에서 서버를 선택하고 `p`를 누른다.
 
-1. 대상(전체, 보안만, 지정 패키지), 제외할 패키지, 사용할 repo를 정한다. 설치하지 않고 변경 목록만 계산한다.
+1. 대상(전체, 보안만, 지정 패키지 업데이트 또는 새로 설치), 사용할 스냅샷, 제외할 패키지를 정한다. 설치하지 않고 변경 목록만 계산한다.
 2. 목록을 확인하고 `u`를 누르면 설치한다. 그사이 서버나 repo가 바뀌어 내용이 달라지면 설치하지 않는다.
 3. 결과와 실제로 바뀐 패키지는 작업 이력(`j`)에 남고, 설치 로그는 `o`로 본다.
 
-- 대상 서버에 이미 설정된 yum/dnf repo를 사용한다. GPG 검증은 이 작업에서만 끄며 서버의 repo 설정은 바꾸지 않는다.
-- 접속되지 않는 repo가 하나라도 있으면 실패한다. 폐쇄망에서는 내부 repo ID만 지정한다.
+- 스냅샷을 선택하면 스냅샷만 사용한다. 서버에 설정된 repo를 함께 쓰려면 repo ID를 적는다. 둘 다 비우면 서버에서 활성화된 repo를 모두 사용한다.
+- GPG 검증은 이 작업에서만 끄며 서버의 repo 설정은 바꾸지 않는다.
+- 사용할 repo 중 접속되지 않는 것이 하나라도 있으면 실패한다. 폐쇄망에서는 스냅샷이나 내부 repo ID를 지정한다.
 - 재부팅이 필요하면 표시만 하고 자동으로 재부팅하지 않는다.
 - CentOS 7은 보안 권고 정보가 없어 "보안 업데이트만"을 쓸 수 없다.
-- Agent 0.2.0 이상이 필요하다. 대상 서버의 작업 기록은 `/var/lib/ospatch/jobs/`에 있다.
+- 스냅샷과 새로 설치 기능은 Agent 0.3.0 이상, 그 외에는 0.2.0 이상이 필요하다. 대상 서버의 작업 기록은 `/var/lib/ospatch/jobs/`에 있다.
 
 ## 테스트
 

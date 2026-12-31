@@ -67,7 +67,10 @@ def prepare(base, request):
     if request["exclude"]:
         conf.exclude_pkgs(request["exclude"])
 
-    wanted = set(request["repos"])
+    for source in request["sources"]:
+        base.repos.add_new_repo(source["id"], conf, baseurl=[source["url"]],
+                                module_hotfixes=source["module_hotfixes"], proxy="")
+    wanted = set(request["repos"]) | {source["id"] for source in request["sources"]}
     missing = wanted - {repo.id for repo in base.repos.all()}
     if missing:
         raise Failure("REPO_NOT_FOUND", "repo가 없습니다: " + ", ".join(sorted(missing)))
@@ -90,12 +93,15 @@ def prepare(base, request):
 def select(base, request):
     if request["mode"] == "all":
         base.upgrade_all()
-    elif request["mode"] == "packages":
+    elif request["mode"] in ("packages", "install"):
+        install = request["mode"] == "install"
         for name in request["packages"]:
             try:
-                base.upgrade(name)
+                # install은 이미 설치된 패키지면 최신 버전으로 올린다.
+                base.install(name) if install else base.upgrade(name)
             except dnf.exceptions.MarkingError:
-                raise Failure("PACKAGE_NOT_FOUND", "설치되어 있지 않거나 repo에 없습니다: " + name)
+                raise Failure("PACKAGE_NOT_FOUND", ("repo에 없습니다: " if install else
+                                                    "설치되어 있지 않거나 repo에 없습니다: ") + name)
     else:
         available = base.sack.query().available()
         if not available.filter(advisory_type=["security", "bugfix", "enhancement", "newpackage"]):

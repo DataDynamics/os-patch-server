@@ -118,16 +118,19 @@ RepoId = Annotated[str, StringConstraints(max_length=255, pattern=r"^[A-Za-z0-9]
 
 
 class PlanRequest(BaseModel):
-    mode: Literal["all", "security", "packages"] = "all"
+    # packages는 설치된 패키지만 올리고, install은 없으면 새로 설치한다.
+    mode: Literal["all", "security", "packages", "install"] = "all"
     packages: list[PackageName] = Field([], max_length=1000)
     exclude: list[PackageGlob] = Field([], max_length=1000)
-    # 비어 있으면 서버에서 활성화된 repo를 모두 사용한다.
+    # 스냅샷을 지정하면 서버의 repo는 repos에 적은 것만 함께 사용한다.
+    # 둘 다 비어 있으면 서버에서 활성화된 repo를 모두 사용한다.
     repos: list[RepoId] = Field([], max_length=100)
+    snapshots: list[RepoId] = Field([], max_length=20)
 
     @model_validator(mode="after")
     def check_packages(self):
-        if (self.mode == "packages") != bool(self.packages):
-            raise ValueError("패키지 목록은 packages 방식에서만, 하나 이상 지정해야 합니다")
+        if (self.mode in ("packages", "install")) != bool(self.packages):
+            raise ValueError("패키지 목록은 패키지 지정 방식에서만, 하나 이상 지정해야 합니다")
         return self
 
 
@@ -209,6 +212,20 @@ class EventOut(BaseModel):
 class JobDetail(JobOut):
     events: list[EventOut]
     changes: list[ChangeItem]
+
+
+class SnapshotOut(BaseModel):
+    id: str
+    kind: str
+    os_id: str
+    os_major: str
+    arch: str
+    repos: list[str]
+    package_count: int
+    size_bytes: int
+    has_advisories: bool
+    created_by: str
+    created_at: datetime
 
 
 class JobLog(BaseModel):

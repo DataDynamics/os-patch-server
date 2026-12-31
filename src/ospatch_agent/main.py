@@ -93,7 +93,7 @@ def run():
                 last_status = state["status"]
                 log.info("서버 상태: %s", last_status)
             if state.get("job"):
-                jobs.accept(state["job"])
+                jobs.accept(state["job"], client.server)
                 reporter.wake.set()
             due = (last_inventory is None
                    or time.monotonic() - last_inventory >= state["inventory_interval_seconds"])

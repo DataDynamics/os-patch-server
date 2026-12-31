@@ -5,7 +5,7 @@ import pytest
 
 pytest.importorskip("textual")
 pytest.importorskip("httpx")
-from textual.widgets import DataTable, Input, Static  # noqa: E402
+from textual.widgets import DataTable, Input, SelectionList, Static  # noqa: E402
 
 from ospatch_tui.app import AuditScreen, HostScreen, PatchApp  # noqa: E402
 from ospatch_tui.jobs import JobScreen, JobsScreen, LogScreen  # noqa: E402
@@ -42,6 +42,11 @@ class FakeClient:
     async def audit(self):
         return [{"id": 1, "created_at": "2026-12-31T00:00:00Z", "actor": "kim", "source_ip": None,
                  "action": "host.approve", "detail": {"hostname": "web-1", "status": "approved"}}]
+
+    async def snapshots(self, host_id=None):
+        return [{"id": "rocky9-a", "kind": "mirror", "os_id": "rocky", "os_major": "9",
+                 "arch": "x86_64", "package_count": 3, "size_bytes": 10, "has_advisories": True,
+                 "created_at": "2026-12-31T00:00:00Z", "created_by": "kim"}]
 
     async def create_plan(self, host_id, request):
         self.actions.append((host_id, request))
@@ -137,10 +142,12 @@ def test_plan_then_apply():
         await pilot.press("p")
         await pilot.pause()
         app.screen.query_one("#exclude", Input).value = "kernel*, java*"
-        await pilot.click("#yes")
+        app.screen.query_one(SelectionList).select("rocky9-a")
+        app.screen.query_one("#yes").press()
         await settle(pilot)
         assert client.actions == [("1", {
-            "mode": "all", "packages": [], "exclude": ["kernel*", "java*"], "repos": []})]
+            "mode": "all", "packages": [], "exclude": ["kernel*", "java*"], "repos": [],
+            "snapshots": ["rocky9-a"]})]
         assert isinstance(app.screen, JobScreen) and app.screen.query_one(DataTable).row_count == 1
         await pilot.press("u")
         await pilot.pause()
@@ -165,4 +172,12 @@ def test_job_history():
         await pilot.press("enter")
         await settle(pilot)
         assert isinstance(app.screen, JobScreen)
+    run(scenario)
+
+
+def test_snapshots():
+    async def scenario(app, client, pilot):
+        await pilot.press("s")
+        await settle(pilot)
+        assert app.screen.query_one(DataTable).row_count == 1
     run(scenario)

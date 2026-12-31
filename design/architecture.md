@@ -2,7 +2,7 @@
 
 | 항목 | 내용 |
 |---|---|
-| 상태 | M1, M2 구현. M3 이후 미구현 |
+| 상태 | M1~M3 구현. M4 이후 미구현. 절에 **(미구현)**으로 표시한 내용은 계획 |
 | 작성일 | 2026-12-31 |
 | 대상 OS | CentOS 7, Rocky Linux 8 / 9 / 10 (주 대상). RHEL은 호환 대상 |
 | 운영 환경 | 폐쇄망 (외부망 접속 불가) |
@@ -109,7 +109,7 @@ Server와 대상 서버는 외부망에 접속하지 않는다. collector는 외
 | 작업 큐 | SQLite 테이블. `BEGIN IMMEDIATE`로 한 번에 하나씩 가져감 |
 | 관리 화면 | **TUI** (Textual). SSH 접속만으로 사용하며 관리자 API를 호출 |
 | 파일 제공 | Server가 직접 제공. 동시 다운로드가 많으면 nginx를 앞에 추가 |
-| repo 도구 | `createrepo_c`, `rpm` |
+| repo 도구 | `createrepo_c`(Python wheel), `rpm` 명령 |
 
 Server의 Python 의존성은 wheel로 묶어 설치 번들에 포함한다. 설치 시 `pip install --no-index`를 사용한다.
 
@@ -293,8 +293,8 @@ class PackageManager:
 
 1. 격리 영역에 저장하고 SHA-256을 계산한다.
 2. `rpm -K --nosignature`로 파일 손상 여부를 확인한다. 서명은 확인하지 않는다.
-3. RPM 헤더에서 이름, 버전, 아키텍처, 대상 EL을 확인한다. EL을 알 수 없는 사내 RPM은 관리자가 지정한다.
-4. OS 계열, 메이저 버전, 아키텍처별로 repo를 만든다.
+3. RPM 헤더에서 이름, 버전, 아키텍처를 확인한다. 대상 OS와 메이저 버전은 관리자가 지정하며 `any`도 가능하다.
+4. 묶음마다 별도 스냅샷으로 만든다.
 5. 서명 여부는 차단 조건이 아닌 참고 정보로만 표시한다.
 6. 업로드한 사람, 시각, 해시를 감사 로그에 남긴다.
 
@@ -304,26 +304,33 @@ RPM 의존성은 서버마다 설치된 패키지가 달라 업로드 시점에 
 
 ### 8.3 EL 버전별 주의점
 
-- **EL7 메타데이터:** 최신 `createrepo_c`의 기본 압축 방식은 EL7 yum이 읽지 못할 수 있다. EL7 repo는 gzip과 sqlite 메타데이터로 생성한다.
-- **EL8/9 모듈:** 미러는 모듈 메타데이터까지 함께 가져온다. 업로드 RPM repo에는 모듈 정보가 없으므로 필요한 경우에만 `module_hotfixes=1`을 적용하고, 활성 스트림과 다른 RPM이면 계획 단계에서 경고한다.
+- **EL7 메타데이터:** 최신 `createrepo_c`의 기본 압축 방식은 EL7 yum이 읽지 못할 수 있다. 직접 올린 RPM의 메타데이터는 항상 gzip과 sqlite로 만들고, 미러의 메타데이터는 원본을 그대로 쓴다.
+- **EL8/9 모듈:** 미러는 모듈 메타데이터까지 함께 가져온다. 업로드 RPM repo에는 모듈 정보가 없으므로 `module_hotfixes=1`을 적용한다. 활성 스트림과 다른 RPM도 설치될 수 있으니 미리 보기에서 확인한다.
 - **미서명 RPM:** `gpgcheck=0`으로 설치한다. RPM 자체의 손상 검사(digest)는 별도로 동작하므로, 오래된 도구로 만든 RPM은 EL9/10과 FIPS 환경에서 시험한다.
 - **배포판 분리:** CentOS와 Rocky repo는 섞지 않는다. 대상의 `/etc/os-release`와 맞지 않으면 작업을 거부한다. 사내 RPM은 여러 배포판에 허용하도록 지정할 수 있다.
 
 ### 8.4 대상 서버에서의 적용
 
-`snapshot`과 `upload`는 작업 디렉터리에 전용 설정과 repo 파일을 만들어 `yum -c` 또는 `dnf -c`로 실행한다. `/etc/yum.repos.d/`는 변경하지 않는다.
+작업 명세에 repo 이름과 경로(`/repos/<스냅샷>/<repo>/`)를 넣으면, Agent가 자신이 접속하는 Server 주소를 붙여 yum/dnf API에 임시 repo로 추가한다. `/etc/yum.repos.d/`는 변경하지 않는다.
 
-```ini
-[ospatch-snapshot]
-name=OS Patch Snapshot
-baseurl=http://patch.example.internal:11111/repos/rocky9-20270105/x86_64/baseos/
-enabled=1
-gpgcheck=0
-repo_gpgcheck=0
+- 스냅샷을 지정하면 서버에 설정된 repo는 따로 적은 것만 사용한다.
+- yum/dnf의 기본 설정을 읽으므로 관리자가 `exclude`로 막아둔 패키지는 업데이트되지 않는다.
+- 서버에 프록시가 설정되어 있어도 Patch Server에는 직접 접속한다.
+- 스냅샷마다 repo 이름이 다르므로 이전 스냅샷의 메타데이터 캐시는 다음 작업에서 지운다.
+- 스냅샷 조건을 모르는 0.3.0 미만의 Agent에는 작업을 만들지 않는다. 서버의 repo로 잘못 설치되는 것을 막기 위해서다.
+
+### 8.5 저장 구조
+
+```
+repo/
+├── pool/<앞 2자리>/<sha256>     # RPM을 내용별로 한 번만 저장
+├── snapshots/<이름>/<repo>/     # Agent에 공개. RPM은 pool의 하드링크
+└── staging/                     # 반입 중. 완성된 뒤 snapshots로 이동
 ```
 
-- 서버의 기존 `exclude`/`excludepkgs` 설정은 읽어서 전용 설정에 반영한다. 관리자가 막아둔 패키지가 의도치 않게 업데이트되는 일을 막는다.
-- `host_repo`는 `--nogpgcheck` 옵션으로 해당 작업에서만 GPG 검증을 끈다. 서버의 기존 repo 설정 파일은 수정하지 않는다.
+- `pool`과 `snapshots`는 같은 파일 시스템에 있어야 한다.
+- 스냅샷을 삭제하면 다른 스냅샷이 쓰지 않는 RPM도 지운다. 진행 중인 작업이 쓰는 스냅샷은 삭제할 수 없다.
+- 디스크 여유 공간이 1GB 아래로 내려가면 반입을 중단한다.
 
 ## 9. 폐쇄망 운영
 
@@ -332,37 +339,25 @@ repo_gpgcheck=0
 | 방법 | 용도 |
 |---|---|
 | 배포판 ISO | 최초 기준 스냅샷 생성 |
-| collector 번들 | 정기 패치. 외부 PC에서 미러를 받아 묶음 |
-| 미러 디렉터리 | 이미 받아둔 repo를 메타데이터와 함께 반입 |
+| 미러 디렉터리 | 정기 패치. 외부 PC에서 `reposync`로 메타데이터와 함께 받음 |
 | 개별 RPM | 사내 RPM, 긴급 패치 |
 
-Server의 로컬 경로에 파일을 두고 TUI나 명령으로 반입한다.
-
-```bash
-bin/import.sh --channel rocky9 --path /mnt/usb/rocky9-20270105
-```
+Server의 로컬 경로에 파일을 두고 `bin/server-repo.sh import`로 반입한다.
 
 ### 9.2 반입 절차
 
 ```mermaid
 flowchart LR
-    A["외부 수집"] --> B["증분 번들 생성<br/>SHA-256 목록"]
-    B --> C["매체 또는<br/>망연계 반입"]
-    C --> D["해시 비교<br/>손상 검사"]
-    D --> E["새 스냅샷 생성"]
-    E --> F["개발 → 운영 승격"]
+    A["외부에서 reposync"] --> B["매체 또는<br/>망연계 반입"]
+    B --> C["메타데이터의<br/>SHA-256과 비교"]
+    C --> D["새 스냅샷 공개"]
+    D --> E["개발 적용 후<br/>같은 스냅샷을 운영에 적용"]
 ```
 
-```
-ospatch-bundle-<channel>-<date>/
-├── manifest.json        # 파일 목록, SHA-256, 기준 스냅샷
-├── packages/
-└── metadata/            # repodata, updateinfo, 모듈 정보
-```
-
-- SHA-256은 복사 중 손상이나 누락을 찾는 용도다. 서명이 없으므로 고의로 바꾼 번들은 탐지하지 못한다.
-- 증분 번들은 기준 스냅샷 ID를 명시한다. 기준이 없으면 반입을 거부하고 전체 번들을 요구한다.
-- 매체 용량에 맞춰 분할할 수 있고, 중단된 반입은 해시 기준으로 이어서 처리한다.
+- 별도의 번들 형식은 만들지 않는다. repo 메타데이터에 모든 파일의 SHA-256이 이미 있다.
+- SHA-256은 복사 중 손상이나 누락을 찾는 용도다. 서명을 확인하지 않으므로 고의로 바꾼 미러는 탐지하지 못한다.
+- 증분 반입은 새 메타데이터와 추가된 RPM만 옮긴다. 이전 스냅샷에도 없는 RPM이 있으면 반입을 거부하며, 관리자가 `--allow-missing`으로 허용할 수 있다.
+- 중단된 반입을 다시 실행하면 이미 복사한 RPM은 건너뛴다.
 - 검사가 모두 끝난 뒤에만 스냅샷을 공개한다. 부분 반입 상태는 Agent에 노출되지 않는다.
 
 ### 9.3 OS별 패치 출처
@@ -378,7 +373,7 @@ ospatch-bundle-<channel>-<date>/
 
 ### 9.4 보안 권고 정보
 
-- Rocky는 미러에 포함된 `updateinfo`에서 권고 ID, CVE, 심각도, 수정 버전을 가져온다.
+- Rocky는 미러에 포함된 `updateinfo`를 그대로 공개하고, 대상 서버의 dnf가 보안 업데이트를 고른다. 권고 ID와 CVE를 Server DB에 저장해 조회하는 기능은 **(미구현)**.
 - CentOS 7 공식 repo와 `upload` RPM에는 권고 정보가 없어 "보안 업데이트만" 조건을 적용할 수 없다. 전체 업데이트나 패키지 지정 방식을 사용하고, UI에는 **권고 정보 없음**으로 표시한다.
 - 화면에 권고 데이터의 기준일을 항상 표시한다. 데이터는 마지막 반입일까지만 유효하다.
 
@@ -484,14 +479,14 @@ erDiagram
 | `host_groups`, `host_tags` | 그룹(환경, 클러스터), 태그 |
 | `host_tokens` | host_id, token_hash, issued_at, revoked_at |
 | `host_packages` | host_id, name, epoch, version, release, arch, collected_at |
-| `snapshots` | id, channel, os_id, os_major, arch, manifest_sha256, state |
+| `snapshots` | id, kind, os_id, os_major, arch, repos, package_count, size_bytes, created_by, deleted_at |
+| `snapshot_rpms` | snapshot_id, nevra, sha256, signed (직접 올린 RPM만) |
 | `campaigns` | id, source, target_query, policy, state, requested_by, approved_by |
 | `jobs` | id, campaign_id, host_id, type, state, failure_code, plan, spec, started_at, finished_at |
 | `job_events` | job_id, seq, state, message, agent_time, received_at |
 | `job_package_changes` | job_id, name, arch, action, old_evr, new_evr, result, advisory_ids |
 | `job_logs` | job_id, seq, stream, 저장 위치, sha256 |
 | `external_changes` | host_id, detected_at, 변경 전후 패키지 |
-| `rpm_files` | sha256, nevra, os_major, signed, origin, uploaded_by, uploaded_at |
 | `advisories`, `advisory_packages` | 권고 ID, CVE, 심각도, 수정 버전 |
 | `audit_logs` | actor, action, target, before, after, source_ip, created_at |
 
@@ -586,6 +581,7 @@ os-patch-server/
 │   ├── packaging/agent/    # RPM spec, systemd unit
 │   └── tests/
 ├── db/                     # SQLite DB 파일. Git 제외
+├── repo/                   # 반입한 RPM과 스냅샷. Git 제외
 ├── log/                    # server.log, console.log. Git 제외
 └── var/                    # 실행 중 생성(백업, PID, 가상환경), Git 제외
 ```

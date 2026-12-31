@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient  # noqa: E402
 
 from ospatch_server.app import create_app  # noqa: E402
 from ospatch_server.config import DEFAULT_CONFIG, Config, load_config  # noqa: E402
+from ospatch_server import snapshots  # noqa: E402
 from ospatch_server.db import Database, migrate  # noqa: E402
 
 ADMIN = {"X-Ospatch-Actor": "tester"}
@@ -17,7 +18,8 @@ ADMIN = {"X-Ospatch-Actor": "tester"}
 @pytest.fixture
 def client(tmp_path):
     migrate(tmp_path / "test.db")
-    config = Config.model_validate({"agent": {"poll_timeout_seconds": 1}})
+    config = Config.model_validate(
+        {"agent": {"poll_timeout_seconds": 1}, "repo": {"path": str(tmp_path / "repo")}})
     app = create_app(config, Database(tmp_path / "test.db"))
     with TestClient(app, client=("127.0.0.1", 50000)) as test_client:
         yield test_client
@@ -66,6 +68,48 @@ def test_admin_is_limited_by_address(client):
     remote = TestClient(client.app, client=("10.0.0.5", 50000))
     assert remote.get("/admin/v1/hosts").status_code == 403
     assert client.get("/admin/v1/hosts").status_code == 200
+
+
+def test_snapshot_plan(client, tmp_path):
+    def host(version, os_version="9.4"):
+        machine = uuid.uuid4().hex
+        body = {**identity(), "os_version": os_version, "agent_version": version, "machine_id": machine}
+        enrolled = client.post("/agent/v1/enroll", json=body).json()
+        client.post(f"/admin/v1/hosts/{enrolled['host_id']}/approve", headers=ADMIN)
+        poll = {"machine_id": machine, "agent_version": version, "active_jobs": []}
+        auth = {"Authorization": "Bearer " + enrolled["token"]}
+        return enrolled["host_id"], lambda: client.post("/agent/v1/poll", json=poll, headers=auth).json()
+
+    database = Database(tmp_path / "test.db")
+    info = {"id": "r9", "kind": "mirror", "os_id": "rocky", "os_major": "9", "arch": "x86_64",
+            "repos": ["baseos"], "package_count": 1, "size_bytes": 1, "has_advisories": True}
+    with database.write() as db:
+        snapshots.add(db, info, [], "kim")
+    database.close()
+    repodata = tmp_path / "repo" / "snapshots" / "r9" / "baseos" / "repodata"
+    repodata.mkdir(parents=True)
+    (repodata / "repomd.xml").write_text("<repomd/>")
+    remote = TestClient(client.app, client=("10.0.0.5", 50000))
+    assert remote.get("/repos/r9/baseos/repodata/repomd.xml").text == "<repomd/>"
+    for path in ("/repos/", "/repos/../pool/x", "/repos/%2e%2e/%2e%2e/test.db"):
+        assert remote.get(path).status_code == 404
+
+    current, poll = host("0.3.0")
+    old, _ = host("0.2.0")
+    other, _ = host("0.3.0", "8.10")
+    assert len(client.get("/admin/v1/snapshots", params={"host_id": current}).json()) == 1
+    assert client.get("/admin/v1/snapshots", params={"host_id": other}).json() == []
+
+    def plan(target, **body):
+        return client.post(f"/admin/v1/hosts/{target}/plans", json=body, headers=ADMIN)
+
+    assert plan(current, mode="install").status_code == 422
+    assert plan(old, snapshots=["r9"]).status_code == 409
+    assert plan(other, snapshots=["r9"]).status_code == 409
+    assert plan(current, snapshots=["r9"]).status_code == 201
+    job = poll()["job"]
+    assert job["params"]["sources"] == [
+        {"id": "ospatch-r9-baseos", "path": "/repos/r9/baseos/", "module_hotfixes": False}]
 
 
 def test_default_config_is_valid():

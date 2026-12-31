@@ -4,6 +4,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 from sqlite3 import Connection
 
+from . import snapshots
 from .service import APPROVED, ServiceError, audit, authenticate, timestamp
 
 PLAN = "patch.plan"
@@ -13,6 +14,8 @@ PROGRESS = ("PENDING", "DISPATCHED", "PRECHECK", "DOWNLOADING", "INSTALLING", "V
 FINAL = ("SUCCEEDED", "FAILED", "CANCELLED", "EXPIRED")
 FINAL_SQL = "('SUCCEEDED', 'FAILED', 'CANCELLED', 'EXPIRED')"
 MIN_AGENT_VERSION = (0, 2, 0)
+# 이전 Agent는 스냅샷 조건을 모르고 서버의 repo를 사용하므로 작업을 만들지 않는다.
+SNAPSHOT_AGENT_VERSION = (0, 3, 0)
 
 
 def _event(db: Connection, job_id: str, state: str, message: str) -> None:
@@ -44,9 +47,9 @@ def active_job(db: Connection, host_id: str) -> dict | None:
     return dict(row) if row else None
 
 
-def _supports_jobs(agent_version: str) -> bool:
+def _at_least(agent_version: str, minimum: tuple) -> bool:
     try:
-        return tuple(int(part) for part in agent_version.split(".")) >= MIN_AGENT_VERSION
+        return tuple(int(part) for part in agent_version.split(".")) >= minimum
     except ValueError:
         return False
 
@@ -58,9 +61,13 @@ def _create(db: Connection, host_id: str, kind: str, params: dict, actor: str, i
         raise ServiceError(404, "서버를 찾을 수 없습니다")
     if host["status"] != APPROVED:
         raise ServiceError(409, "승인된 서버에서만 작업할 수 있습니다")
-    if not _supports_jobs(host["agent_version"]):
-        raise ServiceError(409, f"Agent {host['agent_version']}은 패치 작업을 지원하지 않습니다. "
-                                "Agent를 0.2.0 이상으로 업데이트하십시오")
+    minimum = MIN_AGENT_VERSION
+    if params.get("snapshots") or params["mode"] == "install":
+        minimum = SNAPSHOT_AGENT_VERSION
+    if not _at_least(host["agent_version"], minimum):
+        raise ServiceError(409, f"Agent {host['agent_version']}은 이 작업을 지원하지 않습니다. "
+                                f"Agent를 {'.'.join(map(str, minimum))} 이상으로 업데이트하십시오")
+    params = {**params, "sources": snapshots.sources(db, params.get("snapshots", []), dict(host))}
     if active_job(db, host_id):
         raise ServiceError(409, "이 서버에서 진행 중인 작업이 있습니다")
     job_id = str(uuid.uuid4())

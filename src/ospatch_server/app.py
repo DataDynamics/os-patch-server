@@ -8,9 +8,10 @@ from typing import Annotated, Literal
 from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from . import __version__, jobs, schemas, service
+from . import __version__, jobs, schemas, service, snapshots
 from .config import Config
 from .db import Database
 from .notifier import Notifier
@@ -84,6 +85,11 @@ def create_app(config: Config, database: Database) -> FastAPI:
         with database.read() as db:
             db.execute("SELECT 1 FROM hosts LIMIT 1")
         return {"status": "ok", "version": __version__}
+
+    # 반입이 끝난 스냅샷만 있는 디렉터리다. yum/dnf가 직접 내려받으므로 토큰을 요구하지 않는다.
+    published = config.resolve(config.repo.path) / "snapshots"
+    published.mkdir(parents=True, exist_ok=True, mode=0o700)
+    app.mount("/repos", StaticFiles(directory=published))
 
     # Agent API
 
@@ -179,6 +185,16 @@ def create_app(config: Config, database: Database) -> FastAPI:
 
     Actor = Annotated[str, Header(alias="X-Ospatch-Actor", max_length=100)]
     expire = config.jobs.expire_minutes
+
+    @app.get("/admin/v1/snapshots", dependencies=admin)
+    def snapshot_list(host_id: uuid.UUID | None = None) -> list[schemas.SnapshotOut]:
+        """host_id를 주면 그 서버에서 쓸 수 있는 스냅샷만 돌려준다."""
+        with database.read() as db:
+            ready = snapshots.list_ready(db)
+            if host_id is None:
+                return ready
+            host = service.get_host(db, str(host_id))
+        return [snapshot for snapshot in ready if snapshots.compatible(snapshot, host)]
 
     @app.get("/admin/v1/jobs", dependencies=admin)
     def job_list(

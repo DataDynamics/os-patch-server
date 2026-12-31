@@ -87,6 +87,13 @@ def enroll(db: Connection, req: dict, ip: str | None, auto_approve_cidrs=()) -> 
     return {"host_id": values["id"], "token": token, "status": status}
 
 
+def get_host(db: Connection, host_id: str) -> dict:
+    host = db.execute("SELECT * FROM hosts WHERE id = ?", (host_id,)).fetchone()
+    if host is None:
+        raise ServiceError(404, "서버를 찾을 수 없습니다")
+    return dict(host)
+
+
 def authenticate(db: Connection, token: str) -> dict:
     host = db.execute(
         "SELECT h.* FROM hosts h JOIN host_tokens t ON t.host_id = h.id"

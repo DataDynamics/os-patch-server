@@ -18,7 +18,7 @@ class Env:
         self.database = dbm.Database(path)
         self.token, self.host_id = self.add_host()
 
-    def add_host(self, version="0.2.0"):
+    def add_host(self, version="0.3.0"):
         with self.database.write() as db:
             created = service.enroll(db, {
                 "machine_id": uuid.uuid4().hex, "hostname": "h", "os_id": "rocky",

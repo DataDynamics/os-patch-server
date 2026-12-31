@@ -62,7 +62,10 @@ def nevra(package):
 def prepare(base, request):
     base.conf.assumeyes = True
     base.conf.exclude = list(base.conf.exclude) + [str(p) for p in request["exclude"]]
+    for source in request["sources"]:
+        base.add_enable_repo(str(source["id"]), baseurls=[str(source["url"])], proxy="_none_")
     wanted = set(str(repo) for repo in request["repos"])
+    wanted |= set(str(source["id"]) for source in request["sources"])
     missing = wanted - set(base.repos.repos)
     if missing:
         raise Failure("REPO_NOT_FOUND", u"repo가 없습니다: " + u", ".join(sorted(missing)))
@@ -92,10 +95,12 @@ def select(base, request):
     else:
         for name in request["packages"]:
             name = str(name)
-            if not base.rpmdb.searchNevra(name=name) or not base.pkgSack.searchNevra(name=name):
-                raise Failure("PACKAGE_NOT_FOUND",
-                              u"설치되어 있지 않거나 repo에 없습니다: " + text(name))
-            base.update(name=name)
+            installed = base.rpmdb.searchNevra(name=name)
+            if request["mode"] == "packages" and not installed:
+                raise Failure("PACKAGE_NOT_FOUND", u"설치되어 있지 않습니다: " + text(name))
+            if not base.pkgSack.searchNevra(name=name):
+                raise Failure("PACKAGE_NOT_FOUND", u"repo에 없습니다: " + text(name))
+            base.update(name=name) if installed else base.install(name=name)
     code, messages = base.buildTransaction()
     if code == 1:
         raise Failure("DEPSOLVE_FAILED", u"\n".join(text(m) for m in messages))

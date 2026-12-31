@@ -30,6 +30,10 @@ class DatabaseConfig(Section):
     path: Path = Path("db/ospatch.db")
 
 
+class RepoConfig(Section):
+    path: Path = Path("repo")
+
+
 class AdminConfig(Section):
     allowed_cidrs: list[IPv4Network | IPv6Network] = [
         IPv4Network("127.0.0.1/32"), IPv6Network("::1/128")
@@ -60,6 +64,7 @@ class Config(Section):
     server: ServerConfig = ServerConfig()
     log: LogConfig = LogConfig()
     database: DatabaseConfig = DatabaseConfig()
+    repo: RepoConfig = RepoConfig()
     admin: AdminConfig = AdminConfig()
     enrollment: EnrollmentConfig = EnrollmentConfig()
     agent: AgentConfig = AgentConfig()

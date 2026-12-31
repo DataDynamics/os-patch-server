@@ -32,7 +32,7 @@ def _exists(job_id, name):
     return os.path.exists(_path(job_id, name))
 
 
-def accept(spec):
+def accept(spec, server):
     """작업을 디스크에 저장하고 별도 unit으로 시작한다."""
     job_id = spec["id"]
     # 경로와 unit 이름에 쓰이므로 형식을 직접 확인한다.
@@ -41,7 +41,7 @@ def accept(spec):
     os.makedirs(runner.JOBS_DIR, mode=0o700, exist_ok=True)
     if not _exists(job_id, "spec.json"):
         os.makedirs(_path(job_id), mode=0o700, exist_ok=True)
-        runner.write_json(_path(job_id, "spec.json"), spec)
+        runner.write_json(_path(job_id, "spec.json"), dict(spec, server=server))
     if _is_accepted(job_id):
         return
     if spec["type"] not in TYPES:

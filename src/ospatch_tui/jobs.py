@@ -5,9 +5,9 @@ from rich.text import Text
 from textual import on, work
 from textual.app import ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.containers import Horizontal, VerticalScroll
 from textual.screen import ModalScreen, Screen
-from textual.widgets import Button, DataTable, Footer, Header, Input, RadioButton, RadioSet, Static
+from textual.widgets import Button, DataTable, Footer, Header, Input, RadioButton, RadioSet, SelectionList, Static
 
 from .client import ApiError
 from .common import ConfirmScreen, fill, local_time
@@ -23,7 +23,7 @@ STATES = {
 FINAL = ("SUCCEEDED", "FAILED", "CANCELLED", "EXPIRED")
 CHANGES = {"install": ("새로 설치", "green"), "upgrade": ("업데이트", ""),
            "downgrade": ("다운그레이드", "yellow"), "remove": ("제거", "red")}
-MODES = ("all", "security", "packages")
+MODES = ("all", "security", "packages", "install")
 REFRESH_SECONDS = 2
 
 
@@ -33,29 +33,40 @@ def words(value: str) -> list[str]:
 
 def describe(params: dict) -> str:
     mode = {"all": "전체 업데이트", "security": "보안 업데이트만",
-            "packages": "지정: " + ", ".join(params["packages"])}[params["mode"]]
+            "packages": "업데이트: " + ", ".join(params["packages"]),
+            "install": "설치: " + ", ".join(params["packages"])}[params["mode"]]
     exclude = ", ".join(params["exclude"]) or "없음"
-    return f"{mode}   제외: {exclude}   repo: {', '.join(params['repos']) or '활성화된 전체'}"
+    snapshots = params.get("snapshots", [])
+    repos = ", ".join(snapshots + params["repos"]) or "서버에서 활성화된 전체"
+    return f"{mode}   제외: {exclude}   repo: {repos}"
 
 
 class PlanScreen(ModalScreen[dict | None]):
     BINDINGS = [Binding("escape", "dismiss(None)", "취소")]
 
-    def __init__(self, host: dict) -> None:
+    def __init__(self, host: dict, snapshots: list[dict]) -> None:
         super().__init__()
         self.host = host
+        self.snapshots = snapshots
 
     def compose(self) -> ComposeResult:
-        with Vertical(id="dialog"):
+        with VerticalScroll(id="dialog"):
             yield Static(f"{self.host['hostname']} 패치 미리 보기 (설치하지 않고 변경 목록만 계산)",
                          markup=False)
             with RadioSet():
                 yield RadioButton("전체 업데이트", value=True)
                 yield RadioButton("보안 업데이트만 (보안 권고 정보가 있는 repo 필요)")
-                yield RadioButton("지정한 패키지만")
-            yield Input(placeholder="패키지 이름 (지정한 패키지만 선택 시)", id="packages")
+                yield RadioButton("지정한 패키지만 업데이트")
+                yield RadioButton("지정한 패키지 설치 (없으면 새로 설치)")
+            if self.snapshots:
+                yield Static("사용할 스냅샷 (선택하면 서버의 기존 repo는 쓰지 않음)")
+                yield SelectionList(*[
+                    (Text(f"{s['id']}  RPM {s['package_count']}개"), s["id"]) for s in self.snapshots])
+            else:
+                yield Static("이 서버에 쓸 수 있는 스냅샷이 없어 서버에 설정된 repo를 사용합니다")
+            yield Input(placeholder="패키지 이름 (지정한 패키지를 선택한 경우)", id="packages")
             yield Input(placeholder="제외할 패키지, 예: kernel* java*", id="exclude")
-            yield Input(placeholder="사용할 repo ID (비우면 활성화된 repo 전체)", id="repos")
+            yield Input(placeholder="함께 사용할 서버의 repo ID (스냅샷도 없으면 활성화된 전체)", id="repos")
             with Horizontal():
                 yield Button("취소", id="no")
                 yield Button("미리 보기", id="yes", variant="primary")
@@ -67,13 +78,47 @@ class PlanScreen(ModalScreen[dict | None]):
             return
         mode = MODES[self.query_one(RadioSet).pressed_index]
         packages = words(self.query_one("#packages", Input).value)
-        if (mode == "packages") != bool(packages):
-            self.notify("패키지 이름은 '지정한 패키지만'을 선택했을 때만, 하나 이상 입력하십시오",
+        if (mode in ("packages", "install")) != bool(packages):
+            self.notify("패키지 이름은 '지정한 패키지'를 선택했을 때만, 하나 이상 입력하십시오",
                         severity="error")
             return
-        self.dismiss({"mode": mode, "packages": packages,
+        selected = self.query_one(SelectionList).selected if self.snapshots else []
+        self.dismiss({"mode": mode, "packages": packages, "snapshots": list(selected),
                       "exclude": words(self.query_one("#exclude", Input).value),
                       "repos": words(self.query_one("#repos", Input).value)})
+
+
+class SnapshotsScreen(Screen):
+    BINDINGS = [Binding("escape", "app.pop_screen", "뒤로"), Binding("r", "load", "새로고침")]
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        yield Static("반입과 삭제는 Patch Server에서 bin/server-repo.sh로 합니다", id="info")
+        yield DataTable(cursor_type="row", zebra_stripes=True)
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.sub_title = "스냅샷"
+        self.query_one(DataTable).add_columns(
+            "이름", "OS", "아키텍처", "종류", "RPM", "크기", "보안 권고", "반입 시각", "반입한 사람")
+        self.query_one(DataTable).focus()
+        self.action_load()
+
+    @work(exclusive=True)
+    async def action_load(self) -> None:
+        try:
+            snapshots = await self.app.client.snapshots()
+        except ApiError as exc:
+            self.notify(str(exc), severity="error", markup=False)
+            return
+        fill(self.query_one(DataTable), [
+            (s["id"], [
+                Text(s["id"]), f"{s['os_id']} {s['os_major']}", s["arch"],
+                {"mirror": "미러", "upload": "RPM 파일"}[s["kind"]], str(s["package_count"]),
+                f"{s['size_bytes'] / 1e9:.2f}GB", "있음" if s["has_advisories"] else "정보 없음",
+                local_time(s["created_at"]), Text(s["created_by"]),
+            ]) for s in snapshots
+        ])
 
 
 class JobsScreen(Screen):

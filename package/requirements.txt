@@ -13,6 +13,8 @@ certifi==2026.11.20
     #   httpx
 click==8.5.1
     # via uvicorn
+createrepo-c==1.2.6
+    # via -r package/requirements.in
 fastapi==0.170.8
     # via -r package/requirements.in
 h11==0.16.0
