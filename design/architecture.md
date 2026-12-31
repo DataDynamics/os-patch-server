@@ -2,7 +2,7 @@
 
 | 항목 | 내용 |
 |---|---|
-| 상태 | M1~M3과 M4의 일괄 배포 구현. 재부팅과 2차 이후 기능은 미구현. 절에 **(미구현)**으로 표시한 내용은 계획 |
+| 상태 | M1~M4 구현. 2차 이후 기능은 미구현. 절에 **(미구현)**으로 표시한 내용은 계획 |
 | 작성일 | 2026-12-31 |
 | 대상 OS | CentOS 7, Rocky Linux 8 / 9 / 10 (주 대상). RHEL은 호환 대상 |
 | 운영 환경 | 폐쇄망 (외부망 접속 불가) |
@@ -195,7 +195,7 @@ Agent는 **root 서비스로 실행**한다. dnf 실행을 허용한 sudoers 계
 | `inventory.collect` | OS, 커널, 패키지, repo 정보 수집. poll 응답의 플래그로 전달하며 작업 이력을 만들지 않음 |
 | `patch.plan` | 의존성을 계산해 변경 목록 생성(설치하지 않음) |
 | `patch.apply` | 승인된 계획 설치 |
-| `host.reboot` | 정책에 따른 재부팅 |
+| `host.reboot` | 재부팅하고 부팅 후 상태 확인 |
 | `agent.upgrade` | Agent 자체 업데이트 |
 | `patch.rollback` | 제한된 조건에서의 되돌리기(3차) |
 
@@ -268,8 +268,7 @@ class PackageManager:
   "expires_at": "2027-01-10T21:00:00Z",
   "params": {
     "source": {"kind": "snapshot", "snapshot_id": "rocky9-20270105"},
-    "plan_sha256": "<승인된 계획의 해시>",
-    "reboot": "if_required"
+    "plan_sha256": "<승인된 계획의 해시>"
   }
 }
 ```
@@ -428,11 +427,11 @@ stateDiagram-v2
     DOWNLOADING --> INSTALLING
     DOWNLOADING --> FAILED
     INSTALLING --> VERIFYING
-    INSTALLING --> REBOOT_PENDING
     INSTALLING --> FAILED
     INSTALLING --> UNKNOWN
-    REBOOT_PENDING --> REBOOTING
+    PRECHECK --> REBOOTING
     REBOOTING --> VERIFYING
+    REBOOTING --> FAILED
     REBOOTING --> UNKNOWN
     VERIFYING --> SUCCEEDED
     VERIFYING --> FAILED
@@ -447,7 +446,7 @@ stateDiagram-v2
 - 현재 취소는 Agent에 전달하기 전(`PENDING`)에만 가능하다. RPM 트랜잭션을 강제로 종료하면 RPM DB가 손상될 수 있다.
 - 설치 중 연락이 끊기면 실패로 단정하지 않고 `UNKNOWN`으로 둔다. Agent가 돌아오면 실제 상태로 판정한다.
 - `UNKNOWN`은 배포 중단 기준에서 실패로 계산하고, 자동 재시도하지 않는다.
-- 재부팅을 하지 않는 정책이면 `SUCCEEDED`로 끝내되 `reboot_required=true`를 별도로 표시한다.
+- 설치(`patch.apply`)와 재부팅(`host.reboot`)은 별도 작업이다. 설치 작업은 재부팅이 필요해도 `SUCCEEDED`로 끝내고 `reboot_required=true`를 따로 표시한다.
 
 ### 10.3 사전 점검
 
@@ -459,17 +458,20 @@ stateDiagram-v2
 - 시각 오차
 - 서버에 등록된 사전 스크립트 결과
 
-### 10.4 재부팅과 검증 (미구현)
+### 10.4 재부팅과 검증
 
-- 재부팅 정책은 `never`, `if_required`, `always` 중에서 선택한다.
-- 필요 여부는 `needs-restarting -r`로 판단하고, 도구가 없으면 실행 중 커널과 설치된 커널을 비교한다. 비교만 한 경우 glibc 등의 변경은 놓칠 수 있으므로 판단 근거를 함께 기록한다.
+- 재부팅 작업은 RPM 트랜잭션 잠금을 얻은 뒤 현재 `boot_id`, 기본 커널, 이미 실패한 서비스를 `reboot.json`에 기록하고 재부팅한다. 다른 RPM 작업이 진행 중이면 재부팅하지 않는다.
+- 부팅 후 Agent가 이 기록을 보고 결과를 판정한다. systemd의 부팅이 끝나고 1분이 지난 뒤 확인하며, 부팅이 15분 넘게 끝나지 않으면 경고를 붙이고 판정한다.
+- 일괄 배포의 재부팅 정책은 `never`, `if_required`, `always` 중에서 선택한다.
+- 필요 여부는 `needs-restarting -r`로 판단하고, 도구가 없으면 실행 중 커널과 설치된 커널을 비교한다. `needs-restarting`은 옛 커널로 부팅한 경우를 놓치므로 실행 중인 커널이 기본 커널과 다르면 재부팅이 필요한 것으로 본다. 비교만 한 경우 glibc 등의 변경은 놓칠 수 있으므로 판단 근거를 함께 기록한다.
 - 재부팅 전후 `/proc/sys/kernel/random/boot_id`를 비교해 실제 재부팅 여부를 확인한다.
-- 이후 커널 버전, 목표 패키지 버전, `systemctl --failed`의 전후 차이, 사후 스크립트 결과를 확인한다.
+- 부팅한 커널이 기본 커널과 같은지, `systemctl --failed`에 새로 추가된 서비스가 없는지 확인한다. 사후 스크립트는 **(미구현)**이다.
+- 일괄 배포에서는 재부팅 확인까지 끝나야 그 서버가 끝난 것으로 본다. 동시 설치 수와 카나리 판정, 실패 수에 모두 포함한다.
 
 ### 10.5 자동 중단
 
 - 카나리 단계에서는 1대만 실패해도, 이후에는 실패 수가 `max_failures`(기본 0)를 넘으면 `PAUSED`로 바꾼다.
-- `FAILED`와 `UNKNOWN`을 실패로 센다. 시작 기한이 지나 설치하지 않은 서버(`EXPIRED`)는 바뀐 것이 없으므로 세지 않는다. 다만 카나리라면 멈춘다.
+- 설치와 재부팅의 `FAILED`와 `UNKNOWN`을 실패로 센다. 시작 기한이 지나 설치하지 않은 서버(`EXPIRED`)는 바뀐 것이 없으므로 세지 않는다. 다만 카나리라면 멈춘다.
 - 중단하면 아직 전달하지 않은 작업을 회수해 설치 대기로 되돌린다. 이미 전달한 서버는 끝까지 진행한다.
 - 재개는 관리자가 직접 한다. 재개할 때까지의 실패는 확인한 것으로 표시해 다시 세지 않는다.
 - 서버 그룹과 클러스터별 동시 작업 수 제한은 **(미구현)**이다. 클러스터는 별도 일괄 작업으로 나누고 동시 실행 수를 1로 한다.
@@ -505,8 +507,8 @@ erDiagram
 | `host_packages` | host_id, name, epoch, version, release, arch, collected_at |
 | `snapshots` | id, kind, os_id, os_major, arch, repos, package_count, size_bytes, created_by, deleted_at |
 | `snapshot_rpms` | snapshot_id, nevra, sha256, signed (직접 올린 RPM만) |
-| `campaigns` | id, name, state, message, params, parallel, max_failures, pause_after_canary, canary_done, requested_by, approved_by |
-| `campaign_hosts` | campaign_id, host_id, position, canary, plan_job_id, apply_job_id, excluded_reason, accepted |
+| `campaigns` | id, name, state, message, params, parallel, max_failures, pause_after_canary, reboot, canary_done, requested_by, approved_by |
+| `campaign_hosts` | campaign_id, host_id, position, canary, plan_job_id, apply_job_id, reboot_job_id, excluded_reason, accepted |
 | `jobs` | id, campaign_id, host_id, type, state, failure_code, plan, spec, started_at, finished_at |
 | `job_events` | job_id, seq, state, message, agent_time, received_at |
 | `job_package_changes` | job_id, name, arch, action, old_evr, new_evr, result, advisory_ids |
@@ -571,7 +573,7 @@ TLS는 앞단 프록시와 Agent의 `server` 주소 설정으로, GPG 검증은 
 |---|---|
 | Server 중단 | 설치 중인 작업은 계속되고 결과는 로컬에 보관 후 재전송 |
 | Agent 비정상 종료 | systemd가 재시작, Runner 상태를 확인해 이어서 보고 |
-| 설치 중 전원 차단 | 부팅 후 RPM DB와 미완료 트랜잭션을 점검하고 결과 보고, 자동 복구는 하지 않음 |
+| 설치 중 전원 차단 | 부팅 후 실제로 바뀐 패키지를 비교해 `INTERRUPTED`로 보고, 자동 복구는 하지 않음. rpm은 설치한 파일을 fsync하지 않으므로, 패키지를 푸는 동안 0.1초 이상 간격으로(디스크가 느리면 더 길게), 그리고 RPM DB에 기록되기 직전에 `syncfs`로 디스크에 기록해 파일이 0바이트로 남거나 부팅하지 못하는 손상을 줄임. 설치 직전에 RPM DB를 백업하고, 중단되면 관리자가 `agent-recover.sh`로 되돌린 뒤 다시 패치함. 되돌리기 전의 패치는 `RECOVERY_NEEDED`로 거부 |
 | 재부팅 후 미복귀 | 제한 시간 후 `UNKNOWN`, 관리자 알림, 배포 중단 기준에 반영 |
 | Server 디스크 부족 | 새 반입과 업로드 차단, 이력 기록용 공간은 별도 확보 |
 | Server 유실 | DB, RPM 저장소, 설정 백업으로 복구 |

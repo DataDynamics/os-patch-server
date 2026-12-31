@@ -1,6 +1,6 @@
 import pytest
 
-from ospatch_agent import changes, jobs, logs, runner
+from ospatch_agent import changes, inventory, jobs, logs, runner
 
 ID = "7c0e8a52-3f5b-4f0e-9a51-0a4c1b8f7d21"
 
@@ -121,3 +121,99 @@ def test_job_log_rotates(directory, monkeypatch):
 def test_accept_rejects_path_like_id():
     with pytest.raises(ValueError):
         jobs.accept({"id": "../../etc", "type": "patch.plan", "params": {}}, "http://s")
+
+
+def test_reboot_is_verified_after_boot(directory, monkeypatch):
+    before = {"boot_id": "old", "kernel": "k1", "default_kernel": "k2", "failed_units": [], "time": 0}
+    monkeypatch.setattr(jobs, "_unit_running", lambda job_id: False)
+    (directory / "started").touch()
+    runner.append_event(str(directory), 2, "REBOOTING", "")
+    client = FakeClient()
+
+    def report(boot_id, verified=None):
+        runner.write_json(str(directory / "reboot.json"), before)
+        monkeypatch.setattr(inventory, "boot_id", lambda: boot_id)
+        monkeypatch.setattr(runner, "verify_reboot", lambda before: verified)
+        jobs.Reporter(client).report(ID)
+
+    before["time"] = jobs.time.time()
+    report("old")
+    report("new")  # 부팅이 끝나지 않음
+    assert jobs.unfinished() == [ID] and not (directory / "result.json").exists()
+    report("new", {"success": True, "code": None, "message": "ok", "changes": []})
+    assert client.bodies[-1]["result"]["success"] and jobs.unfinished() == []
+    assert client.bodies[-2]["events"][-1]["seq"] == 3
+
+
+def test_reboot_that_never_starts_fails(directory, monkeypatch):
+    monkeypatch.setattr(jobs, "_unit_running", lambda job_id: False)
+    monkeypatch.setattr(inventory, "boot_id", lambda: "same")
+    runner.write_json(str(directory / "reboot.json"), {"boot_id": "same", "time": 0})
+    jobs.check_interrupted(ID)
+    assert runner.read_json(str(directory / "result.json"))["code"] == "REBOOT_NOT_STARTED"
+
+
+def test_reboot_required_when_running_another_kernel(monkeypatch):
+    ok = type("Result", (), {"returncode": 0, "stdout": "", "stderr": ""})
+    monkeypatch.setattr(inventory, "_run", lambda args, timeout: ok)
+    running = inventory.os.uname().release
+    for kernel, expected in ((running, False), (None, False), ("other", True)):
+        monkeypatch.setattr(inventory, "default_kernel", lambda kernel=kernel: kernel)
+        assert inventory.reboot_required()[0] is expected
+
+
+def test_flusher_always_flushes_finished_packages(monkeypatch):
+    from ospatch_agent import durable
+    calls, now = [], [100.0]
+    monkeypatch.setattr(durable, "flush", lambda: calls.append(now[0]))
+    monkeypatch.setattr(durable.time, "time", lambda: now[0])
+    flusher = durable.Flusher()
+    flusher.progress(0, 10)
+    flusher.progress(5, 10)  # 간격이 지나지 않음
+    flusher.progress(10, 10)
+    assert len(calls) == 2
+    now[0] += durable.INTERVAL * 2
+    flusher.progress(1, 10)
+    assert len(calls) == 3
+
+
+def test_partial_package_list_is_an_error(monkeypatch):
+    broken = type("Result", (), {"returncode": 0, "stdout": "bash\t0\t1\t1\tx86_64\n",
+                                 "stderr": "error: db5 error(-30986) from dbcursor->c_get"})
+    monkeypatch.setattr(inventory, "_run", lambda args, timeout: broken)
+    with pytest.raises(RuntimeError):
+        inventory.packages()
+
+
+def test_rpmdb_backup(directory, tmp_path, monkeypatch):
+    source = tmp_path / "db"
+    source.mkdir()
+    for name in ("Packages", "__db.001", ".rpm.lock"):
+        (source / name).write_text(name)
+    monkeypatch.setattr(runner, "rpm_lock", lambda: open(str(source / ".rpm.lock")))
+    runner.backup_rpmdb(str(directory / "rpmdb"))
+    assert sorted(p.name for p in (directory / "rpmdb").iterdir()) == [".dbpath", "Packages"]
+    # 되돌리기 전에는 다시 패치하지 않는다.
+    monkeypatch.setattr(jobs, "_unit_running", lambda job_id: False)
+    jobs.check_interrupted(ID)
+    assert "agent-recover.sh" in runner.read_json(str(directory / "result.json"))["message"]
+    other = tmp_path / ID.replace("0", "1", 1)
+    other.mkdir(exist_ok=True)
+    runner.write_json(str(other / "spec.json"), {"id": other.name, "type": "patch.plan", "params": {
+        "mode": "all", "packages": [], "exclude": [], "repos": []}})
+    runner.run_job(other.name)
+    assert runner.read_json(str(other / "result.json"))["code"] == "RECOVERY_NEEDED"
+    assert (directory / "rpmdb").exists()
+
+
+def test_unanswered_systemctl_is_not_an_interruption(directory, monkeypatch):
+    def answer(code, text):
+        reply = type("Result", (), {"returncode": code, "stdout": text})
+        monkeypatch.setattr(jobs.subprocess, "run", lambda *args, **kwargs: reply)
+    answer(1, "")
+    jobs.check_interrupted(ID)
+    assert not (directory / "result.json").exists()
+    answer(0, "ActiveState=active\n")
+    assert jobs._unit_running(ID)
+    answer(0, "ActiveState=inactive\n")
+    assert not jobs._unit_running(ID)

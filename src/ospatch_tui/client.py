@@ -51,6 +51,9 @@ class AdminClient:
     async def create_plan(self, host_id: str, request: dict) -> str:
         return (await self._call("POST", f"/admin/v1/hosts/{host_id}/plans", json=request))["id"]
 
+    async def reboot(self, host_id: str) -> str:
+        return (await self._call("POST", f"/admin/v1/hosts/{host_id}/reboot"))["id"]
+
     async def apply(self, plan_id: str) -> str:
         return (await self._call("POST", f"/admin/v1/jobs/{plan_id}/apply"))["id"]
 

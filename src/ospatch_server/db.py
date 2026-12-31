@@ -43,6 +43,8 @@ def migrate(path: Path) -> None:
     os.close(os.open(path, os.O_RDWR | os.O_CREAT, 0o600))
     with closing(_connect(path)) as db:
         db.execute("PRAGMA journal_mode = WAL")
+        # 테이블을 다시 만드는 변경이 있어 검사를 미루고, 커밋하기 전에 전체를 확인한다.
+        db.execute("PRAGMA foreign_keys = OFF")
         current = _version(db)
         steps = _migrations()
         if current > steps[-1][0]:
@@ -51,9 +53,11 @@ def migrate(path: Path) -> None:
             if number > current:
                 try:
                     db.executescript(
-                        f"BEGIN IMMEDIATE;\n{sql}\nPRAGMA user_version = {number};\nCOMMIT;"
-                    )
-                except sqlite3.Error:
+                        f"BEGIN IMMEDIATE;\n{sql}\nPRAGMA user_version = {number};")
+                    if db.execute("PRAGMA foreign_key_check").fetchone():
+                        raise DatabaseError(f"DB 변환 {number}단계에서 참조가 맞지 않아 되돌립니다")
+                    db.execute("COMMIT")
+                except (sqlite3.Error, DatabaseError):
                     if db.in_transaction:
                         db.execute("ROLLBACK")
                     raise

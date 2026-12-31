@@ -12,11 +12,11 @@ from textual.widgets import Button, DataTable, Footer, Header, Input, RadioButto
 from .client import ApiError
 from .common import ConfirmScreen, fill, local_time
 
-TYPES = {"patch.plan": "미리 보기", "patch.apply": "설치"}
+TYPES = {"patch.plan": "미리 보기", "patch.apply": "설치", "host.reboot": "재부팅"}
 STATES = {
     "PENDING": ("대기", "yellow"), "DISPATCHED": ("전달됨", "yellow"),
     "PRECHECK": ("사전 점검", "cyan"), "DOWNLOADING": ("다운로드", "cyan"),
-    "INSTALLING": ("설치 중", "cyan"), "VERIFYING": ("결과 확인", "cyan"),
+    "INSTALLING": ("설치 중", "cyan"), "VERIFYING": ("결과 확인", "cyan"), "REBOOTING": ("재부팅 중", "cyan"),
     "UNKNOWN": ("알 수 없음", "bold red"), "SUCCEEDED": ("성공", "green"),
     "FAILED": ("실패", "bold red"), "CANCELLED": ("취소", "dim"), "EXPIRED": ("기한 만료", "dim"),
 }
@@ -32,6 +32,8 @@ def words(value: str) -> list[str]:
 
 
 def describe(params: dict) -> str:
+    if "mode" not in params:
+        return "-"
     mode = {"all": "전체 업데이트", "security": "보안 업데이트만",
             "packages": "업데이트: " + ", ".join(params["packages"]),
             "install": "설치: " + ", ".join(params["packages"])}[params["mode"]]
@@ -62,7 +64,7 @@ class PlanScreen(ModalScreen[dict | None]):
         with VerticalScroll(id="dialog"):
             yield Static(self.title_text(), markup=False)
             yield from self.compose_top()
-            with RadioSet():
+            with RadioSet(id="mode"):
                 yield RadioButton("전체 업데이트", value=True)
                 yield RadioButton("보안 업데이트만 (보안 권고 정보가 있는 repo 필요)")
                 yield RadioButton("지정한 패키지만 업데이트")
@@ -91,7 +93,7 @@ class PlanScreen(ModalScreen[dict | None]):
 
     def collect(self) -> dict | None:
         """입력한 조건을 돌려준다. 잘못된 입력이면 알리고 None을 돌려준다."""
-        mode = MODES[self.query_one(RadioSet).pressed_index]
+        mode = MODES[self.query_one("#mode", RadioSet).pressed_index]
         packages = words(self.query_one("#packages", Input).value)
         if (mode in ("packages", "install")) != bool(packages):
             self.notify("패키지 이름은 '지정한 패키지'를 선택했을 때만, 하나 이상 입력하십시오",
@@ -240,7 +242,7 @@ class JobScreen(Screen):
             lines.append(f"\n다운로드 크기  약 {result['download_bytes'] / 1e6:,.1f}MB")
         if result.get("reboot_required") is not None:
             needed = result["reboot_required"]
-            lines.append(f"\n재부팅  {'필요 (자동으로 재부팅하지 않음)' if needed else '불필요'}",
+            lines.append(f"\n재부팅  {'필요' if needed else '불필요'}",
                          "bold yellow" if needed else "")
         for warning in result.get("warnings", []):
             lines.append(f"\n주의  {warning}", "yellow")

@@ -18,7 +18,7 @@ class Env:
         self.database = dbm.Database(path)
         self.token, self.host_id = self.add_host()
 
-    def add_host(self, version="0.3.0"):
+    def add_host(self, version="0.4.0"):
         with self.database.write() as db:
             created = service.enroll(db, {
                 "machine_id": uuid.uuid4().hex, "hostname": "h", "os_id": "rocky",
@@ -174,3 +174,40 @@ def test_history_is_protected(env, sql):
     env.finish_plan()
     with pytest.raises(sqlite3.IntegrityError):
         env.write(lambda db: db.execute(sql))
+
+
+def test_reboot_job(env):
+    job = env.write(jobs.create_reboot, env.host_id, "kim", None, 60)
+    assert env.dispatch()["type"] == "host.reboot"
+    env.report(job, "PRECHECK", "REBOOTING")
+    assert env.job(job)["state"] == "REBOOTING"
+    env.report(job, "VERIFYING", start=3, result=result())
+    assert env.job(job)["state"] == "SUCCEEDED"
+    _, old = env.add_host("0.3.2")
+    raises(409, env.write, jobs.create_reboot, old, "kim", None, 60)
+
+
+def test_migration_keeps_history(tmp_path, monkeypatch):
+    """이전 버전 DB의 작업 이력과 보호 규칙이 테이블을 다시 만든 뒤에도 유지된다."""
+    steps = dbm._migrations()
+    monkeypatch.setattr(dbm, "_migrations", lambda: steps[:4])
+    path = tmp_path / "old.db"
+    dbm.migrate(path)
+    with dbm.closing(dbm._connect(path)) as db:
+        db.execute("INSERT INTO hosts (id, machine_id, hostname, status, os_id, os_version, arch,"
+                   " agent_version, enrolled_at) VALUES ('h','m','h','approved','r','9','x','1','t')")
+        for job, plan in (("p", None), ("a", "p")):
+            db.execute("INSERT INTO jobs (id, host_id, type, state, params, plan_job_id, hostname,"
+                       " os_id, os_version, requested_by, created_at, expires_at) VALUES"
+                       " (?,'h','patch.plan','SUCCEEDED','{}',?,'h','r','9','k','t','t')", (job, plan))
+        db.execute("INSERT INTO job_events (job_id, state, message, received_at) VALUES ('p','X','','t')")
+    monkeypatch.setattr(dbm, "_migrations", lambda: steps)
+    dbm.migrate(path)
+    with dbm.closing(dbm._connect(path)) as db:
+        assert [tuple(r) for r in db.execute("SELECT id, plan_job_id FROM jobs ORDER BY id")] == [
+            ("a", "p"), ("p", None)]
+        assert db.execute("SELECT count(*) FROM job_events").fetchone()[0] == 1
+        for sql in ("DELETE FROM jobs", "UPDATE jobs SET state = 'FAILED'",
+                    "INSERT INTO job_events (job_id, state, message, received_at) VALUES ('?','X','','t')"):
+            with pytest.raises(sqlite3.IntegrityError):
+                db.execute(sql)

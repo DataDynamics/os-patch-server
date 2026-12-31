@@ -4,7 +4,7 @@ from textual import on, work
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.screen import Screen
-from textual.widgets import Checkbox, DataTable, Footer, Header, Input, SelectionList, Static
+from textual.widgets import Checkbox, DataTable, Footer, Header, Input, RadioButton, RadioSet, SelectionList, Static
 
 from .client import ApiError
 from .common import ConfirmScreen, fill, local_time
@@ -19,8 +19,10 @@ FINAL = ("COMPLETED", "CANCELLED")
 MEMBER_STATES = {
     **STATES, "PENDING": ("전달 대기", "yellow"), "PLAN_WAIT": ("계산 대기", "dim"),
     "PLANNING": ("계산 중", "cyan"), "PLAN_FAILED": ("계산 실패", "bold red"),
-    "READY": ("설치 대기", "yellow"), "NO_CHANGE": ("변경 없음", "green"), "EXCLUDED": ("제외", "dim"),
+    "READY": ("설치 대기", "yellow"), "NO_CHANGE": ("변경 없음", "green"),
+    "REBOOT_WAIT": ("재부팅 대기", "yellow"), "REBOOT_FAILED": ("재부팅 실패", "bold red"), "EXCLUDED": ("제외", "dim"),
 }
+REBOOTS = {"never": "하지 않음", "if_required": "필요한 서버만", "always": "설치한 서버 모두"}
 ACTIONS = {"approve": "승인", "pause": "일시 중단", "resume": "재개", "cancel": "종료"}
 
 
@@ -49,7 +51,11 @@ class CampaignPlanScreen(PlanScreen):
             (Text(f"{h['hostname']}  {h['os_id']} {h['os_version']}"), h["id"], index == 0)
             for index, h in enumerate(self.hosts)], id="canary")
         yield Checkbox("카나리가 끝나면 멈추고 확인을 기다림", value=True, id="pause")
-        yield Static("동시에 설치할 서버 수")
+        yield Static("설치에 성공한 서버의 재부팅")
+        with RadioSet(id="reboot"):
+            for index, label in enumerate(REBOOTS.values()):
+                yield RadioButton(label, value=index == 0)
+        yield Static("동시에 설치할 서버 수 (재부팅이 끝날 때까지 포함)")
         yield Input("5", type="integer", id="parallel")
         yield Static("허용할 실패 수 (넘으면 자동 중단)")
         yield Input("0", type="integer", id="max_failures")
@@ -71,7 +77,8 @@ class CampaignPlanScreen(PlanScreen):
         return {"name": name, "host_ids": [h["id"] for h in self.hosts],
                 "canary_host_ids": list(self.query_one("#canary", SelectionList).selected),
                 "parallel": parallel, "max_failures": max_failures,
-                "pause_after_canary": self.query_one("#pause", Checkbox).value, "plan": plan}
+                "pause_after_canary": self.query_one("#pause", Checkbox).value,
+                "reboot": list(REBOOTS)[self.query_one("#reboot", RadioSet).pressed_index], "plan": plan}
 
 
 class CampaignsScreen(Screen):
@@ -169,10 +176,10 @@ class CampaignScreen(Screen):
             f"{c['name']}   상태 ", CAMPAIGN_STATES[c["state"]], f"   {c['message']}\n",
             f"조건  {describe(c['params'])}\n",
             f"순서  카나리 {canary}대 → 나머지, 동시 {c['parallel']}대   허용 실패 {c['max_failures']}대   "
-            f"요청 {c['requested_by']}   승인 {c['approved_by'] or '-'}\n",
+            f"재부팅 {REBOOTS[c['reboot']]}   요청 {c['requested_by']}   승인 {c['approved_by'] or '-'}\n",
             f"서버  {c['host_count']}대   ", counts_text(c["counts"]))
         if reboot:
-            lines.append(f"\n재부팅 필요 {reboot}대 (자동으로 재부팅하지 않음)", "bold yellow")
+            lines.append(f"\n아직 재부팅하지 않은 서버 {reboot}대", "bold yellow")
         if c["state"] == "REVIEW":
             lines.append("\n아직 설치하지 않았습니다. v로 패키지 목록을 확인하고 u로 승인합니다.", "bold")
         info.update(lines)
@@ -214,6 +221,7 @@ class CampaignScreen(Screen):
         if action == "approve":
             canary = sum(h["canary"] and h["state"] == "READY" for h in c["hosts"])
             message += f"서버 {counts.get('READY', 0)}대에 설치합니다. 카나리 {canary}대부터 시작합니다.\n"
+            message += f"설치 후 재부팅: {REBOOTS[c['reboot']]}\n"
             if not canary:
                 message += "주의: 설치할 카나리가 없습니다.\n"
             if counts.get("PLAN_FAILED"):

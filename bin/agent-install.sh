@@ -46,7 +46,7 @@ install -d -m 0700 "$STATE_DIR" "$LOG_DIR"
 install -m 0644 "$SOURCE/lib/__main__.py" "$INSTALL_DIR.new/"
 install -m 0644 "$SOURCE"/lib/ospatch_agent/*.py "$INSTALL_DIR.new/ospatch_agent/"
 install -m 0644 "$SOURCE/bin/agent-common.sh" "$INSTALL_DIR.new/bin/"
-for name in start stop restart status uninstall; do
+for name in start stop restart status recover uninstall; do
     install -m 0755 "$SOURCE/bin/agent-$name.sh" "$INSTALL_DIR.new/bin/"
 done
 cat >"$COMMAND.new" <<EOF

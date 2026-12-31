@@ -15,6 +15,8 @@ import yum.Errors
 import yum.callbacks
 import yum.rpmtrans
 
+import durable
+
 
 class Failure(Exception):
     def __init__(self, code, message):
@@ -31,8 +33,10 @@ class Display(yum.rpmtrans.RPMBaseCallback):
     def __init__(self):
         yum.rpmtrans.RPMBaseCallback.__init__(self)
         self.errors = []
+        self.flusher = durable.Flusher()
 
     def event(self, package, action, te_current, te_total, ts_current, ts_total):
+        self.flusher.progress(te_current, te_total)
         if te_current == te_total:
             print("[%s/%s] %s %s" % (ts_current, ts_total, self.action.get(action, action), package))
             sys.stdout.flush()

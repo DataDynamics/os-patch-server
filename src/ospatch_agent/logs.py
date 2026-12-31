@@ -13,7 +13,7 @@ import sys
 LOG_DIR = "/var/log/ospatch"
 MAX_BYTES = 10 * 1024 * 1024
 BACKUP_COUNT = 5
-TYPES = {"patch.plan": "미리 보기", "patch.apply": "설치"}
+TYPES = {"patch.plan": "미리 보기", "patch.apply": "설치", "host.reboot": "재부팅"}
 ACTIONS = {"install": "새로 설치", "upgrade": "업데이트", "downgrade": "다운그레이드", "remove": "제거"}
 
 
@@ -60,6 +60,9 @@ class JobLog:
 
     def start(self, spec):
         params = spec["params"]
+        if spec["type"] == "host.reboot":
+            self.write("시작: 재부팅, 작업 ID {}".format(spec["id"]))
+            return
         repos = params.get("snapshots", []) + params.get("repos", [])
         self.write("시작: {}, 작업 ID {}, 방식 {}, 패키지 {}, 제외 {}, repo {}".format(
             TYPES.get(spec["type"], spec["type"]), spec["id"], params.get("mode", "-"),

@@ -19,7 +19,7 @@ class Fleet(Env):
     def start(self, canary=1, hosts=None, plan=PLAN, **options):
         ids = hosts or self.ids
         req = {"name": "정기", "host_ids": ids, "canary_host_ids": ids[:canary], "parallel": 2,
-               "max_failures": 0, "pause_after_canary": True, "plan": plan, **options}
+               "max_failures": 0, "pause_after_canary": True, "reboot": "never", "plan": plan, **options}
         self.campaign = self.write(campaigns.create, req, "kim", None)
         self.advance()
         return self.campaign
@@ -251,3 +251,28 @@ def test_snapshots_match_each_host(fleet):
     raises(409, fleet.write, snapshots.delete, "r9", "kim")
     fleet.act("cancel")
     fleet.write(snapshots.delete, "r9", "kim")
+
+
+def test_reboot_follows_install(fleet):
+    ids = fleet.ids
+    fleet.write(lambda db: db.execute(
+        "UPDATE hosts SET agent_version = '0.3.2' WHERE id = ?", (ids[4],)))
+    fleet.ready(reboot="if_required", parallel=1, pause_after_canary=False)
+    assert fleet.host_state(ids[4]) == "EXCLUDED"  # 재부팅할 수 없는 Agent에는 설치도 하지 않는다
+    fleet.finish(ids[0], changes=[CHANGE], reboot_required=True)
+    # 재부팅이 끝날 때까지 카나리 단계가 끝나지 않는다.
+    assert fleet.active(jobs.REBOOT) == ids[:1] and fleet.active() == []
+    assert fleet.host_state(ids[0]) == "REBOOTING"
+    fleet.finish(ids[0])
+    assert fleet.host_state(ids[0]) == "SUCCEEDED" and fleet.active() == ids[1:2]
+    fleet.finish(ids[1], changes=[CHANGE], reboot_required=False)
+    assert fleet.host_state(ids[1]) == "SUCCEEDED" and fleet.active() == ids[2:3]
+    fleet.finish(ids[2], changes=[CHANGE], reboot_required=True)
+    fleet.act("pause")  # 전달하지 않은 재부팅도 회수한다
+    assert fleet.host_state(ids[2]) == "REBOOT_WAIT" and fleet.active(jobs.REBOOT) == []
+    fleet.act("resume")
+    fleet.finish(ids[2], success=False, code="SERVICES_FAILED")
+    assert fleet.state == "PAUSED" and fleet.host_state(ids[2]) == "REBOOT_FAILED"
+    fleet.act("resume")
+    fleet.finish(ids[3], changes=[CHANGE], reboot_required=False)
+    assert fleet.state == "COMPLETED" and "성공 3대, 실패 1대" in fleet.view()["message"]

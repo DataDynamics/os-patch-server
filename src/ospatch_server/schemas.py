@@ -147,6 +147,8 @@ class CampaignRequest(BaseModel):
     # 이 수를 넘으면 자동으로 중단한다. 카나리 단계에서는 하나만 실패해도 중단한다.
     max_failures: int = Field(0, ge=0, le=5000)
     pause_after_canary: bool = True
+    # 설치에 성공한 서버를 이어서 재부팅할지 정한다. if_required는 필요하다고 확인된 서버만이다.
+    reboot: Literal["never", "if_required", "always"] = "never"
     plan: PlanRequest
 
 
@@ -159,6 +161,7 @@ class CampaignOut(BaseModel):
     parallel: int
     max_failures: int
     pause_after_canary: bool
+    reboot: str
     canary_done: bool
     requested_by: str
     approved_by: str | None
@@ -205,7 +208,7 @@ class ChangeItem(BaseModel):
 
 class EventIn(BaseModel):
     seq: int = Field(ge=1)
-    state: Literal["PRECHECK", "DOWNLOADING", "INSTALLING", "VERIFYING"]
+    state: Literal["PRECHECK", "DOWNLOADING", "INSTALLING", "REBOOTING", "VERIFYING"]
     message: str = Field(max_length=2000)
     time: str = Field(max_length=40)
 

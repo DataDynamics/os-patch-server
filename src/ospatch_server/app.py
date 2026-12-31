@@ -238,6 +238,14 @@ def create_app(config: Config, database: Database) -> FastAPI:
         notifier.notify(str(host_id))
         return {"id": job_id}
 
+    @app.post("/admin/v1/hosts/{host_id}/reboot", dependencies=admin, status_code=201)
+    def create_reboot(host_id: uuid.UUID, ip: ClientIp, actor: Actor = "admin") -> schemas.JobCreated:
+        with database.write() as db:
+            job_id = jobs.create_reboot(db, str(host_id), actor, ip, expire)
+        log.info("재부팅 작업 생성: %s, 서버 %s, 작업자 %r", job_id, host_id, actor)
+        notifier.notify(str(host_id))
+        return {"id": job_id}
+
     @app.post("/admin/v1/jobs/{job_id}/apply", dependencies=admin, status_code=201)
     def create_apply(job_id: uuid.UUID, ip: ClientIp, actor: Actor = "admin") -> schemas.JobCreated:
         with database.write() as db:

@@ -54,6 +54,10 @@ class FakeClient:
         self.actions.append((host_id, request))
         return "plan"
 
+    async def reboot(self, host_id):
+        self.actions.append(("reboot", host_id))
+        return "apply"
+
     async def apply(self, plan_id):
         self.actions.append(("apply", plan_id))
         return "apply"
@@ -86,7 +90,7 @@ class FakeClient:
         members = [("1", "READY", True), ("2", "PLAN_FAILED", False)]
         return {"id": campaign_id, "name": "정기[1]", "state": self.campaign_state, "message": "m",
                 "params": {"mode": "all", "packages": [], "exclude": [], "repos": []},
-                "parallel": 5, "max_failures": 0, "requested_by": "kim", "approved_by": None,
+                "parallel": 5, "max_failures": 0, "reboot": "never", "requested_by": "kim", "approved_by": None,
                 "created_at": "2026-12-31T00:00:00Z", "host_count": 2,
                 "counts": {"READY": 1, "PLAN_FAILED": 1},
                 "hosts": [{"host_id": i, "hostname": f"web-{i}", "os_id": "rocky", "os_version": "9",
@@ -120,7 +124,7 @@ def run(scenario):
 
 
 # 대화상자의 응답을 기다리는 작업이라 끝나기를 기다리면 안 된다.
-WAITS_FOR_USER = ("action_host", "action_plan", "action_apply", "action_campaign", "action_act",
+WAITS_FOR_USER = ("action_reboot", "action_host", "action_plan", "action_apply", "action_campaign", "action_act",
                   "action_exclude")
 
 
@@ -244,7 +248,7 @@ def test_campaign():
         await settle(pilot)
         assert client.actions == [("campaign", {
             "name": "정기", "host_ids": ["1", "2"], "canary_host_ids": ["1"], "parallel": 5,
-            "max_failures": 0, "pause_after_canary": True,
+            "max_failures": 0, "pause_after_canary": True, "reboot": "never",
             "plan": {"mode": "all", "packages": [], "exclude": [], "repos": [], "snapshots": []}})]
         assert isinstance(app.screen, CampaignScreen)
         await pilot.press("v")
@@ -269,4 +273,19 @@ def test_campaign():
         await pilot.press("enter")
         await settle(pilot)
         assert isinstance(app.screen, CampaignScreen)
+    run(scenario)
+
+
+def test_reboot_requires_confirmation():
+    async def scenario(app, client, pilot):
+        await pilot.press("e")
+        await pilot.pause()
+        await pilot.press("escape")
+        await settle(pilot)
+        assert client.actions == []
+        await pilot.press("e")
+        await pilot.pause()
+        await pilot.click("#yes")
+        await settle(pilot)
+        assert client.actions == [("reboot", "1")] and isinstance(app.screen, JobScreen)
     run(scenario)

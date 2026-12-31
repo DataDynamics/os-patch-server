@@ -12,6 +12,10 @@ FINAL_SQL = "('COMPLETED', 'CANCELLED')"
 # 미리 보기는 서버를 바꾸지 않으므로 Patch Server의 부하만 고려한다.
 PLAN_PARALLEL = 20
 SYSTEM = "system"
+JOB_COLUMNS = ("plan_job_id", "apply_job_id", "reboot_job_id")
+# 더 진행할 것이 없는 서버 상태와, 자동 중단 기준에서 실패로 세는 상태
+DONE = (*jobs.FINAL, "REBOOT_FAILED")
+FAILURES = ("FAILED", "UNKNOWN", "REBOOT_FAILED")
 log = logging.getLogger("ospatch")
 
 
@@ -29,7 +33,7 @@ def _member_state(row: dict) -> str:
     if row["excluded_reason"] is not None:
         return "EXCLUDED"
     if row["apply_state"]:
-        return row["apply_state"]
+        return _reboot_state(row) if row["apply_state"] == "SUCCEEDED" else row["apply_state"]
     if row["plan_state"] is None:
         return "PLAN_WAIT"
     if row["plan_state"] not in jobs.FINAL:
@@ -39,12 +43,26 @@ def _member_state(row: dict) -> str:
     return "READY" if json.loads(row["plan_result"])["change_count"] else "NO_CHANGE"
 
 
+def _reboot_state(row: dict) -> str:
+    """설치에 성공한 서버의 상태. 재부팅까지 끝나야 성공으로 본다."""
+    state = row["reboot_state"]
+    if state is None:
+        required = json.loads(row["apply_result"]).get("reboot_required")
+        needed = row["reboot"] == "always" or (row["reboot"] == "if_required" and required)
+        return "REBOOT_WAIT" if needed else "SUCCEEDED"
+    if state in ("SUCCEEDED", "UNKNOWN"):
+        return state
+    return "REBOOT_FAILED" if state in jobs.FINAL else "REBOOTING"
+
+
 def _members(db: Connection, campaign_id: str) -> list[dict]:
     members = [dict(row) for row in db.execute(
-        "SELECT c.*, h.hostname, h.os_id, h.os_version,"
+        "SELECT c.*, h.hostname, h.os_id, h.os_version, g.reboot,"
         " p.state AS plan_state, p.result AS plan_result, p.message AS plan_message,"
-        " a.state AS apply_state, a.result AS apply_result, a.message AS apply_message"
+        " a.state AS apply_state, a.result AS apply_result, a.message AS apply_message,"
+        " r.state AS reboot_state, r.message AS reboot_message"
         " FROM campaign_hosts c JOIN hosts h ON h.id = c.host_id"
+        " JOIN campaigns g ON g.id = c.campaign_id LEFT JOIN jobs r ON r.id = c.reboot_job_id"
         " LEFT JOIN jobs p ON p.id = c.plan_job_id LEFT JOIN jobs a ON a.id = c.apply_job_id"
         " WHERE c.campaign_id = ? ORDER BY c.canary DESC, c.position", (campaign_id,))]
     for member in members:
@@ -97,10 +115,10 @@ def create(db: Connection, req: dict, actor: str, ip: str | None) -> str:
     campaign = {"id": str(uuid.uuid4()), "name": req["name"]}
     db.execute(
         "INSERT INTO campaigns (id, name, state, message, params, parallel, max_failures,"
-        " pause_after_canary, canary_done, requested_by, created_at)"
-        " VALUES (?, ?, 'PLANNING', '', ?, ?, ?, ?, ?, ?, ?)",
+        " pause_after_canary, reboot, canary_done, requested_by, created_at)"
+        " VALUES (?, ?, 'PLANNING', '', ?, ?, ?, ?, ?, ?, ?, ?)",
         (campaign["id"], req["name"], json.dumps(req["plan"], ensure_ascii=False), req["parallel"],
-         req["max_failures"], req["pause_after_canary"], not canaries, actor, timestamp()))
+         req["max_failures"], req["pause_after_canary"], req["reboot"], not canaries, actor, timestamp()))
     db.executemany(
         "INSERT INTO campaign_hosts (campaign_id, host_id, position, canary) VALUES (?, ?, ?, ?)",
         [(campaign["id"], host_id, index, host_id in canaries)
@@ -115,7 +133,7 @@ def _require(campaign: dict, *states: str) -> None:
 
 
 def _settled(member: dict) -> bool:
-    return member["state"] in jobs.FINAL or (member["state"] == "UNKNOWN" and member["accepted"])
+    return member["state"] in DONE or (member["state"] == "UNKNOWN" and member["accepted"])
 
 
 def _canaries(members: list[dict]) -> list[dict]:
@@ -137,7 +155,7 @@ def act(db: Connection, campaign_id: str, action: str, actor: str, ip: str | Non
         _require(campaign, "PAUSED")
         members = _members(db, campaign_id)
         for member in members:
-            if member["state"] in ("FAILED", "UNKNOWN", "EXPIRED", "CANCELLED"):
+            if member["state"] in (*FAILURES, "EXPIRED", "CANCELLED"):
                 _set_member(db, member, "accepted", 1)
                 member["accepted"] = 1
         if all(_settled(member) for member in _canaries(members)):
@@ -145,7 +163,7 @@ def act(db: Connection, campaign_id: str, action: str, actor: str, ip: str | Non
         _set_state(db, campaign, "RUNNING", f"재개: {actor}", actor, ip)
     elif action == "cancel":
         _require(campaign, "PLANNING", "REVIEW", "RUNNING", "PAUSED")
-        for column in ("plan_job_id", "apply_job_id"):
+        for column in JOB_COLUMNS:
             _withdraw(db, campaign, column, f"일괄 배포 종료: {actor}")
         _set_state(db, campaign, "CANCELLED", f"종료: {actor}", actor, ip)
     else:
@@ -170,7 +188,8 @@ def exclude(db: Connection, campaign_id: str, host_id: str, actor: str, ip: str 
 
 def _pause(db: Connection, campaign: dict, message: str, actor: str = SYSTEM,
            ip: str | None = None) -> None:
-    _withdraw(db, campaign, "apply_job_id", "일괄 배포가 중단되어 회수")
+    for column in ("apply_job_id", "reboot_job_id"):
+        _withdraw(db, campaign, column, "일괄 배포가 중단되어 회수")
     _set_state(db, campaign, "PAUSED", message, actor, ip)
 
 
@@ -180,6 +199,9 @@ def _issue(db: Connection, campaign: dict, member: dict, expire_minutes: int) ->
         return False
     try:
         if campaign["state"] == "PLANNING":
+            if campaign["reboot"] != "never":
+                # 설치한 뒤에야 재부팅할 수 없다는 것을 알게 되지 않도록 미리 확인한다.
+                jobs.require_agent(get_host(db, member["host_id"]), jobs.REBOOT_AGENT_VERSION)
             params = dict(campaign["params"])
             if params["snapshots"]:
                 # OS가 섞여 있어도 한 번에 배포할 수 있도록 서버마다 맞는 스냅샷만 쓴다.
@@ -192,6 +214,10 @@ def _issue(db: Connection, campaign: dict, member: dict, expire_minutes: int) ->
             job_id = jobs.create_plan(db, member["host_id"], params, campaign["requested_by"], None,
                                       expire_minutes, campaign["id"])
             _set_member(db, member, "plan_job_id", job_id)
+        elif member["state"] == "REBOOT_WAIT":
+            job_id = jobs.create_reboot(db, member["host_id"], campaign["approved_by"], None,
+                                        expire_minutes, campaign["id"])
+            _set_member(db, member, "reboot_job_id", job_id)
         else:
             job_id, _ = jobs.create_apply(db, member["plan_job_id"], campaign["approved_by"], None,
                                           expire_minutes, campaign["id"])
@@ -245,18 +271,19 @@ def _advance_plan(db: Connection, campaign: dict, expire_minutes: int) -> list[s
 def _advance_apply(db: Connection, campaign: dict, expire_minutes: int) -> list[str]:
     members = _members(db, campaign["id"])
     waiting = [m for m in members if m["state"] == "READY"]
-    active = [m for m in members if m["apply_state"] and m["state"] not in jobs.FINAL
+    active = [m for m in members if m["apply_state"] and m["state"] not in DONE
               and m["state"] not in ("UNKNOWN", "EXCLUDED")]
     unknown = [m for m in members if m["state"] == "UNKNOWN"]
     if not (waiting or active or unknown):
         counts = [m["state"] for m in members]
         _set_state(db, campaign, "COMPLETED",
-                   f"성공 {counts.count('SUCCEEDED')}대, 실패 {counts.count('FAILED')}대", SYSTEM)
+                   f"성공 {counts.count('SUCCEEDED')}대, "
+                   f"실패 {counts.count('FAILED') + counts.count('REBOOT_FAILED')}대", SYSTEM)
         return []
     if campaign["state"] == "PAUSED":
         return []
 
-    failed = [m for m in members if m["state"] in ("FAILED", "UNKNOWN") and not m["accepted"]]
+    failed = [m for m in members if m["state"] in FAILURES and not m["accepted"]]
     allowed = campaign["max_failures"] if campaign["canary_done"] else 0
     if len(failed) > allowed:
         names = ", ".join(m["hostname"] for m in failed[:5])
@@ -264,6 +291,9 @@ def _advance_apply(db: Connection, campaign: dict, expire_minutes: int) -> list[
         _pause(db, campaign, f"자동 중단: {stage}실패 또는 연락 두절 {len(failed)}대 ({names})")
         return []
 
+    # 설치한 서버의 재부팅을 새 서버의 설치보다 먼저 한다. 동시 설치 수에는 이미 포함되어 있다.
+    rebooting = _issue_up_to(db, campaign, [m for m in active if m["state"] == "REBOOT_WAIT"],
+                             len(active), expire_minutes)
     if not campaign["canary_done"]:
         canaries = _canaries(members)
         if all(_settled(m) for m in canaries):
@@ -279,7 +309,8 @@ def _advance_apply(db: Connection, campaign: dict, expire_minutes: int) -> list[
                 return []
         else:
             waiting = [m for m in waiting if m["canary"]]
-    return _issue_up_to(db, campaign, waiting, campaign["parallel"] - len(active), expire_minutes)
+    return rebooting + _issue_up_to(
+        db, campaign, waiting, campaign["parallel"] - len(active), expire_minutes)
 
 
 def _view(db: Connection, campaign: dict, members: list[dict]) -> dict:
@@ -304,9 +335,11 @@ def detail(db: Connection, campaign_id: str) -> dict:
             "host_id": member["host_id"], "hostname": member["hostname"], "os_id": member["os_id"],
             "os_version": member["os_version"], "canary": member["canary"],
             "state": member["state"], "change_count": result.get("change_count"),
-            "reboot_required": result.get("reboot_required") if member["apply_result"] else None,
-            "job_id": member["apply_job_id"] or member["plan_job_id"],
-            "message": member["excluded_reason"] or member["apply_message"] or member["plan_message"],
+            "reboot_required": (result.get("reboot_required") if member["apply_result"]
+                                and member["reboot_state"] != "SUCCEEDED" else None),
+            "job_id": member["reboot_job_id"] or member["apply_job_id"] or member["plan_job_id"],
+            "message": (member["excluded_reason"] or member["reboot_message"]
+                        or member["apply_message"] or member["plan_message"]),
         })
     return view
 

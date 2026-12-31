@@ -38,6 +38,7 @@ class ActionScreen(Screen):
     BINDINGS = [
         Binding("a", "host('approve')", "승인"),
         Binding("p", "plan", "패치"),
+        Binding("e", "reboot", "재부팅"),
         Binding("i", "host('inventory')", "인벤토리 수집"),
         Binding("t", "host('reset-token')", "토큰 초기화"),
         Binding("x", "host('retire')", "폐기"),
@@ -79,6 +80,20 @@ class ActionScreen(Screen):
         self.app.push_screen(JobScreen(job_id))
 
     @work
+    async def action_reboot(self) -> None:
+        host = self.current_host()
+        if host is None or not await self.app.push_screen_wait(ConfirmScreen(
+            f"{host['hostname']} ({host['ip_address'] or '-'})\n\n서버를 재부팅합니다. 실행 중인 서비스가 "
+            "모두 중단됩니다.\n실행하시겠습니까?")):
+            return
+        try:
+            job_id = await self.app.client.reboot(host["id"])
+        except ApiError as exc:
+            self.notify(str(exc), severity="error", markup=False)
+            return
+        self.app.push_screen(JobScreen(job_id))
+
+    @work
     async def action_host(self, action: str) -> None:
         host = self.current_host()
         if host is None:
@@ -108,6 +123,7 @@ class HostsScreen(ActionScreen):
         Binding("l", "audit", "감사 로그"),
         Binding("q", "app.quit", "종료"),
         # 키는 그대로 동작하지만 하단 안내가 넘치지 않도록 서버 상세 화면에서만 표시한다.
+        Binding("e", "reboot", "재부팅", show=False),
         Binding("i", "host('inventory')", "인벤토리 수집", show=False),
         Binding("t", "host('reset-token')", "토큰 초기화", show=False),
         Binding("x", "host('retire')", "폐기", show=False),

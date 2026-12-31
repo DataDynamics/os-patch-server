@@ -8,14 +8,16 @@ import subprocess
 import threading
 import time
 
-from . import logs, runner
+from . import inventory, logs, runner
 from .transport import ApiError
 
 REPORT_INTERVAL = 2
 LOG_CHUNK = 256 * 1024
 LOG_LIMIT = 4 * 1024 * 1024
 KEEP_DAYS = 90
-TYPES = ("patch.plan", "patch.apply")
+TYPES = ("patch.plan", "patch.apply", runner.REBOOT)
+# 재부팅을 요청한 뒤 이 시간이 지나도 그대로면 실패로 본다.
+REBOOT_START_TIMEOUT = 600
 
 log = logging.getLogger("ospatch-agent")
 
@@ -78,6 +80,9 @@ def _unit_running(job_id):
         ["systemctl", "show", "-p", "ActiveState", unit_name(job_id)],
         stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
         universal_newlines=True, timeout=60)
+    if result.returncode != 0:
+        # systemd 자신이 업데이트되어 다시 실행되는 동안에는 답하지 못한다. 중단으로 단정하지 않고 다음에 다시 묻는다.
+        return True
     return result.stdout.strip() in ("ActiveState=active", "ActiveState=activating",
                                      "ActiveState=deactivating", "ActiveState=reloading")
 
@@ -96,9 +101,30 @@ def check_interrupted(job_id):
     """실행기가 결과 없이 사라졌으면(강제 종료, 전원 차단) 실제 변경 내역으로 결과를 만든다."""
     if _exists(job_id, "result.json") or _unit_running(job_id):
         return
+    if _exists(job_id, "reboot.json"):
+        _check_reboot(job_id)
+        return
     # unit이 끝나기 직전에 결과를 썼을 수 있으므로 다시 확인한다.
     if not _exists(job_id, "result.json"):
-        _fail(job_id, "INTERRUPTED", "작업이 도중에 중단되었습니다. 중복 설치된 패키지가 있을 수 있으니 RPM 상태를 확인하십시오")
+        _fail(job_id, "INTERRUPTED", "작업이 도중에 중단되었습니다. "
+              + (runner.RECOVER if _exists(job_id, "rpmdb") else "설치를 시작하기 전이라 바뀐 것이 없습니다"))
+
+
+def _check_reboot(job_id):
+    before = runner.read_json(_path(job_id, "reboot.json"))
+    if before["boot_id"] == inventory.boot_id():
+        if time.time() - before["time"] > REBOOT_START_TIMEOUT:
+            _fail(job_id, "REBOOT_NOT_STARTED", "재부팅을 요청했지만 서버가 재부팅되지 않았습니다")
+        return
+    result = runner.verify_reboot(before)
+    if result is None:
+        return
+    seq = max([event["seq"] for event in _read_events(job_id, 0)] or [0]) + 1
+    runner.append_event(_path(job_id), seq, "VERIFYING", "부팅 완료, 상태 확인")
+    runner.write_json(_path(job_id, "result.json"), result)
+    log.info("재부팅 확인: %s", result["message"])
+    with logs.JobLog(job_id) as job_log:
+        job_log.result(runner.REBOOT, result)
 
 
 def _read_events(job_id, after):

@@ -12,6 +12,8 @@ import dnf
 import dnf.exceptions
 import dnf.yum.rpmtrans
 
+import durable
+
 
 class Failure(Exception):
     def __init__(self, code, message):
@@ -23,11 +25,13 @@ class Display(dnf.yum.rpmtrans.TransactionDisplay):
     def __init__(self):
         super().__init__()
         self._last = None
+        self._flusher = durable.Flusher()
         self.errors = []
 
     def progress(self, package, action, ti_done, ti_total, ts_done, ts_total):
         line = "[{}/{}] {} {}".format(
             ts_done, ts_total, dnf.transaction.ACTIONS.get(action, action), package)
+        self._flusher.progress(ti_done, ti_total)
         if line != self._last:
             self._last = line
             print(line, flush=True)
