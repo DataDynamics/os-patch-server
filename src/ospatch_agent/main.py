@@ -4,12 +4,13 @@ import fcntl
 import logging
 import os
 import random
+import signal
 import subprocess
 import sys
 import time
 from urllib.parse import urlsplit
 
-from . import __version__, inventory, jobs, runner
+from . import __version__, inventory, jobs, logs, runner
 from .transport import ApiError, Client
 
 CONFIG_DIR = "/etc/ospatch"
@@ -65,6 +66,26 @@ def load():
             "등록 정보를 읽을 수 없습니다({}). 'ospatch-agent enroll'을 먼저 실행하십시오".format(exc))
 
 
+def stop(signum, frame):
+    raise SystemExit(0)
+
+
+def serve():
+    """run을 실행하고, 끝나는 이유를 로그에 남긴다."""
+    logs.setup_agent()
+    signal.signal(signal.SIGTERM, stop)
+    try:
+        return run()
+    except (SystemExit, KeyboardInterrupt):
+        log.info("중지")
+        return 0
+    except (ApiError, OSError, RuntimeError) as exc:
+        log.error("시작하거나 실행하지 못했습니다: %s", exc)
+    except Exception:
+        log.exception("예기치 못한 오류로 종료합니다")
+    return 1
+
+
 def run():
     client = load()
     os.makedirs(os.path.dirname(LOCK_FILE), mode=0o700, exist_ok=True)
@@ -102,6 +123,8 @@ def run():
                 client.call("PUT", "/agent/v1/inventory", data, 120)
                 last_inventory = time.monotonic()
                 log.info("인벤토리 전송 완료: 패키지 %d개", len(data["packages"]))
+            if failures:
+                log.info("Server 연결 복구")
             failures = 0
         except (ApiError, OSError, ValueError, KeyError, RuntimeError,
                 subprocess.SubprocessError) as exc:
@@ -123,7 +146,6 @@ def main():
     job_parser = commands.add_parser("run-job", help="작업 하나를 실행 (Agent가 사용)")
     job_parser.add_argument("job_id")
     args = parser.parse_args()
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s", stream=sys.stderr)
     if os.geteuid() != 0:
         print("root 권한이 필요합니다. sudo로 실행하십시오.", file=sys.stderr)
         return 1
@@ -132,7 +154,7 @@ def main():
             return enroll(args.server)
         if args.command == "run-job":
             return runner.run_job(args.job_id)
-        return run()
+        return serve()
     except (ApiError, OSError, RuntimeError) as exc:
         print("오류: {}".format(exc), file=sys.stderr)
         return 1

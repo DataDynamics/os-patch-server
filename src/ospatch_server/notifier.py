@@ -8,12 +8,16 @@ class Notifier:
     def __init__(self) -> None:
         self._loop: asyncio.AbstractEventLoop | None = None
         self._waiters: dict[str, set[asyncio.Event]] = defaultdict(set)
+        self._closed = False
 
     def bind(self, loop: asyncio.AbstractEventLoop) -> None:
         self._loop = loop
 
     def subscribe(self, host_id: str) -> asyncio.Event:
         event = asyncio.Event()
+        if self._closed:
+            # 종료 중에 다시 접속한 Agent를 기다리게 하면 강제로 끊긴다.
+            event.set()
         self._waiters[host_id].add(event)
         return event
 
@@ -35,6 +39,7 @@ class Notifier:
             self._loop.call_soon_threadsafe(self._wake_all)
 
     def _wake_all(self) -> None:
+        self._closed = True
         for host_id in list(self._waiters):
             self._wake(host_id)
 

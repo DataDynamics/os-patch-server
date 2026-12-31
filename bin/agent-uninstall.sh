@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Agent를 제거한다. 등록 정보와 작업 기록은 남기며, --purge를 붙이면 함께 지운다.
+# Agent를 제거한다. 등록 정보, 작업 기록, 로그는 남기며, --purge를 붙이면 함께 지운다.
 source "$(dirname "${BASH_SOURCE[0]}")/agent-common.sh"
 
 # 실행 중에 자신의 파일을 지우므로 전체를 먼저 읽도록 함수로 둔다.
@@ -16,10 +16,10 @@ main() {
     rm -rf "$INSTALL_DIR" "$INSTALL_DIR.new" "$INSTALL_DIR.old"
     systemctl daemon-reload
     if [[ "${1:-}" == "--purge" ]]; then
-        rm -rf "$CONFIG_DIR" "$STATE_DIR"
-        echo "제거했습니다. 등록 정보와 작업 기록도 지웠습니다. TUI에서 이 서버를 폐기하십시오."
+        rm -rf "$CONFIG_DIR" "$STATE_DIR" "$LOG_DIR"
+        echo "제거했습니다. 등록 정보, 작업 기록, 로그도 지웠습니다. TUI에서 이 서버를 폐기하십시오."
     else
-        echo "제거했습니다. 등록 정보($CONFIG_DIR)와 작업 기록($STATE_DIR)은 남겨 두었습니다."
+        echo "제거했습니다. 등록 정보($CONFIG_DIR)와 작업 기록($STATE_DIR), 로그($LOG_DIR)는 남겨 두었습니다."
     fi
     exit 0
 }

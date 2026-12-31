@@ -10,6 +10,7 @@ CONFIG_DIR=/etc/ospatch
 CONFIG_FILE=$CONFIG_DIR/agent.conf
 TOKEN_FILE=$CONFIG_DIR/token
 STATE_DIR=/var/lib/ospatch
+LOG_DIR=/var/log/ospatch
 
 die() { echo "오류: $*" >&2; exit 1; }
 

@@ -44,8 +44,8 @@ TUI에는 로그인이 없다. 관리자 기능은 Patch Server 자신에서 온
 ## Agent 설치
 
 ```bash
-tar xzf ospatch-agent-0.3.1.tar.gz
-sudo bash ospatch-agent-0.3.1/bin/agent-install.sh --server http://<Patch Server>:11111
+tar xzf ospatch-agent-0.3.2.tar.gz
+sudo bash ospatch-agent-0.3.2/bin/agent-install.sh --server http://<Patch Server>:11111
 ```
 
 `bin/build-agent.sh`로 만든 `package/agent/ospatch-agent-<버전>.tar.gz`를 대상 서버로 옮겨 실행한다. RPM을 쓰지 않으며 CentOS 7과 Rocky 8/9/10에 같은 파일을 쓴다. 설치, 등록, 시작과 재부팅 후 자동 시작 설정까지 한 번에 한다.
@@ -61,10 +61,17 @@ sudo bash ospatch-agent-0.3.1/bin/agent-install.sh --server http://<Patch Server
 | `agent-start.sh` | 시작. 재부팅 후 자동 시작도 함께 설정 |
 | `agent-stop.sh` | 중지. 재부팅하면 다시 시작되며, 계속 꺼 두려면 `--disable` 사용 |
 | `agent-restart.sh` | 재시작 |
-| `agent-uninstall.sh` | 제거. 등록 정보와 작업 기록까지 지우려면 `--purge` 사용 |
+| `agent-uninstall.sh` | 제거. 등록 정보, 작업 기록, 로그까지 지우려면 `--purge` 사용 |
 | `agent-status.sh` | 버전, 등록 여부, 실행 상태. 종료 코드 0 실행 중, 3 중지 또는 미설치 |
 
-Agent 로그는 대상 서버에서 `journalctl -u ospatch-agent`로 확인한다.
+Agent는 대상 서버의 `/var/log/ospatch/`에 로그를 남긴다. root만 읽을 수 있고, 파일마다 10MB가 차면 교체해 이전 파일을 5개까지 보관한다.
+
+| 파일 | 내용 |
+|---|---|
+| `agent.log` | 시작과 중지, Patch Server 접속 상태, 작업 접수와 보고. `journalctl -u ospatch-agent`로도 볼 수 있다 |
+| `job.log` | 패치 작업의 조건, 진행 단계, 실제로 바뀐 패키지의 이전/이후 버전, 결과 |
+
+yum/dnf의 상세 출력은 작업별로 `/var/lib/ospatch/jobs/<작업 ID>/output.log`에 있다.
 
 TUI에서 서버를 선택하고 `a`로 승인하면 인벤토리가 수집된다.
 

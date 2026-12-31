@@ -8,7 +8,7 @@ import subprocess
 import threading
 import time
 
-from . import runner
+from . import logs, runner
 from .transport import ApiError
 
 REPORT_INTERVAL = 2
@@ -65,8 +65,12 @@ def _is_accepted(job_id):
 
 
 def _fail(job_id, code, message):
-    runner.write_json(_path(job_id, "result.json"),
-                      runner.failure(_path(job_id), code, message))
+    """실행기가 남기지 못한 실패 결과를 대신 남긴다."""
+    result = runner.failure(_path(job_id), code, message)
+    runner.write_json(_path(job_id, "result.json"), result)
+    log.error("작업 실패(%s): %s", code, job_id)
+    with logs.JobLog(job_id) as job_log:
+        job_log.result(None, result)
 
 
 def _unit_running(job_id):

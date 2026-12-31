@@ -1,6 +1,6 @@
 import pytest
 
-from ospatch_agent import changes, jobs, runner
+from ospatch_agent import changes, jobs, logs, runner
 
 ID = "7c0e8a52-3f5b-4f0e-9a51-0a4c1b8f7d21"
 
@@ -32,6 +32,7 @@ def test_plan_hash_ignores_order():
 @pytest.fixture
 def directory(tmp_path, monkeypatch):
     monkeypatch.setattr(runner, "JOBS_DIR", str(tmp_path))
+    monkeypatch.setattr(logs, "LOG_DIR", str(tmp_path / "log"))
     (tmp_path / ID).mkdir()
     return tmp_path / ID
 
@@ -63,6 +64,8 @@ def test_interrupted_job_reports_actual_changes(directory, monkeypatch):
     result = client.bodies[-1]["result"]
     assert result["code"] == "INTERRUPTED" and result["changes"][0]["new_evr"] == "2-1"
     assert jobs.unfinished() == []
+    text = (directory.parent / "log" / "job.log").read_text(encoding="utf-8")
+    assert "업데이트: a.x86_64 1-1 -> 2-1" in text and "실패(INTERRUPTED)" in text
 
 
 def test_accepted_job_is_unfinished_before_runner_starts(directory, monkeypatch):
@@ -80,15 +83,39 @@ def test_accepted_job_is_unfinished_before_runner_starts(directory, monkeypatch)
 
 def test_job_runs_only_once(directory, monkeypatch):
     calls = []
-    monkeypatch.setattr(runner, "Job", lambda path: calls.append(path) or Fake())
+    monkeypatch.setattr(runner, "Job", lambda path, log: calls.append(path) or Fake())
 
     class Fake:
+        spec = {"id": ID, "type": "patch.apply", "params": {"mode": "all", "exclude": ["kernel*"]}}
+
         def run(self):
-            return {"success": True}
+            return {"success": True, "message": "완료", "changes": [], "warnings": ["경고"],
+                    "reboot_required": True}
 
     runner.run_job(ID)
     runner.run_job(ID)
     assert len(calls) == 1
+    lines = (directory.parent / "log" / "job.log").read_text(encoding="utf-8").splitlines()
+    assert len(lines) == 4 and "시작: 설치" in lines[0] and "kernel*" in lines[0]
+    assert "WARNING [7c0e8a52] 주의: 경고" in lines[1] and "성공: 완료" in lines[3]
+
+
+def test_job_runs_without_writable_log(directory, monkeypatch):
+    blocker = directory / "file"
+    blocker.write_text("")
+    monkeypatch.setattr(logs, "LOG_DIR", str(blocker / "log"))
+    runner.run_job(ID)  # spec.json이 없어 실패하지만 결과는 남는다
+    assert runner.read_json(str(directory / "result.json"))["code"] == "INTERNAL_ERROR"
+
+
+def test_job_log_rotates(directory, monkeypatch):
+    monkeypatch.setattr(logs, "MAX_BYTES", 200)
+    monkeypatch.setattr(logs, "BACKUP_COUNT", 2)
+    with logs.JobLog(ID) as log:
+        for index in range(20):
+            log.write("줄 {}".format(index))
+    names = sorted(p.name for p in (directory.parent / "log").iterdir())
+    assert names == ["job.log", "job.log.1", "job.log.2"]
 
 
 def test_accept_rejects_path_like_id():

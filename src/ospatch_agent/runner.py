@@ -11,7 +11,7 @@ import sys
 import time
 import traceback
 
-from . import changes, inventory
+from . import changes, inventory, logs
 
 JOBS_DIR = "/var/lib/ospatch/jobs"
 PLAN_TIMEOUT = 1800
@@ -77,8 +77,9 @@ def helper_command():
 
 
 class Job:
-    def __init__(self, directory):
+    def __init__(self, directory, log):
         self.directory = directory
+        self.log = log
         self.spec = read_json(self.path("spec.json"))
         self.seq = 0
 
@@ -86,6 +87,7 @@ class Job:
         return os.path.join(self.directory, name)
 
     def event(self, state, message):
+        self.log.write(message)
         self.seq += 1
         line = json.dumps({"seq": self.seq, "state": state, "message": message,
                            "time": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())},
@@ -224,11 +226,17 @@ def run_job(job_id):
         os.close(os.open(os.path.join(directory, "started"), os.O_CREAT | os.O_EXCL, 0o600))
     except FileExistsError:
         return 0
-    try:
-        result = Job(directory).run()
-    except JobError as exc:
-        result = failure(directory, exc.code, str(exc))
-    except Exception:  # 어떤 오류든 결과를 남겨야 이력이 끝난다.
-        result = failure(directory, "INTERNAL_ERROR", traceback.format_exc()[-3000:])
-    write_json(os.path.join(directory, "result.json"), result)
+    with logs.JobLog(job_id) as log:
+        spec_type = None
+        try:
+            job = Job(directory, log)
+            spec_type = job.spec["type"]
+            log.start(job.spec)
+            result = job.run()
+        except JobError as exc:
+            result = failure(directory, exc.code, str(exc))
+        except Exception:  # 어떤 오류든 결과를 남겨야 이력이 끝난다.
+            result = failure(directory, "INTERNAL_ERROR", traceback.format_exc()[-3000:])
+        write_json(os.path.join(directory, "result.json"), result)
+        log.result(spec_type, result)
     return 0

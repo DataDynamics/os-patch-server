@@ -9,6 +9,7 @@ fi
 echo "버전: $("$COMMAND" --version)"
 echo "Patch Server: $(sed -n 's/^server *= *//p' "$CONFIG_FILE" 2>/dev/null || true)"
 [[ -e "$TOKEN_FILE" ]] && echo "등록: 완료" || echo "등록: 안 됨"
+echo "로그: $LOG_DIR"
 echo "자동 시작: $(systemctl is-enabled "$SERVICE" 2>/dev/null || true)"
 if systemctl is-active --quiet "$SERVICE"; then
     echo "상태: 실행 중"

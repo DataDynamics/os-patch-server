@@ -184,6 +184,8 @@ Agent는 **root 서비스로 실행**한다. dnf 실행을 허용한 sudoers 계
 | `/etc/ospatch/agent.conf` | Server 주소, 로컬 정책 |
 | `/etc/ospatch/token` | 서버별 인증 토큰 (root 소유, 0600) |
 | `/etc/ospatch/hooks.d/` | 서버 관리자가 등록한 전후 스크립트 |
+| `/var/log/ospatch/agent.log` | Agent 로그. 10MB마다 교체, 이전 파일 5개 보관 |
+| `/var/log/ospatch/job.log` | 작업의 진행 단계, 바뀐 패키지, 결과. 작업 프로세스가 직접 쓰므로 Agent나 Server가 중단되어도 남는다 |
 | `/var/lib/ospatch/jobs/<job_id>/` | 작업 명세, 이벤트, 로그, 결과. 파일 유무로 진행 상태를 판단. 보고 후 90일 보관 |
 
 ### 6.4 작업 타입

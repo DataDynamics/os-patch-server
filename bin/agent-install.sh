@@ -42,7 +42,7 @@ fi
 
 rm -rf "$INSTALL_DIR.new" "$INSTALL_DIR.old"
 install -d -m 0755 "$INSTALL_DIR.new" "$INSTALL_DIR.new/ospatch_agent" "$INSTALL_DIR.new/bin" "$CONFIG_DIR"
-install -d -m 0700 "$STATE_DIR"
+install -d -m 0700 "$STATE_DIR" "$LOG_DIR"
 install -m 0644 "$SOURCE/lib/__main__.py" "$INSTALL_DIR.new/"
 install -m 0644 "$SOURCE"/lib/ospatch_agent/*.py "$INSTALL_DIR.new/ospatch_agent/"
 install -m 0644 "$SOURCE/bin/agent-common.sh" "$INSTALL_DIR.new/bin/"
@@ -64,7 +64,7 @@ mv -f "$COMMAND.new" "$COMMAND"
 install -m 0644 "$SOURCE/$SERVICE" "$UNIT_FILE"
 rm -rf "$INSTALL_DIR.old"
 if command -v restorecon >/dev/null; then
-    restorecon -R "$INSTALL_DIR" "$COMMAND" "$UNIT_FILE" "$CONFIG_DIR" "$STATE_DIR"
+    restorecon -R "$INSTALL_DIR" "$COMMAND" "$UNIT_FILE" "$CONFIG_DIR" "$STATE_DIR" "$LOG_DIR"
 fi
 systemctl daemon-reload
 trap - ERR

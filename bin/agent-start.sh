@@ -15,5 +15,5 @@ systemctl start "$SERVICE"
 # 시작 직후 종료되는 경우를 확인한다.
 sleep 2
 systemctl is-active --quiet "$SERVICE" ||
-    die "시작 직후 종료되었습니다. 'journalctl -u ospatch-agent'를 확인하십시오."
-echo "시작했습니다."
+    die "시작 직후 종료되었습니다. $LOG_DIR/agent.log 또는 'journalctl -u ospatch-agent'를 확인하십시오."
+echo "시작했습니다. 로그: $LOG_DIR/agent.log"

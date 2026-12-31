@@ -1,4 +1,5 @@
 """HTTP API 테스트. fastapi 등 Server 의존성이 없으면 건너뛴다."""
+import asyncio
 import uuid
 
 import pytest
@@ -11,6 +12,7 @@ from ospatch_server.app import create_app  # noqa: E402
 from ospatch_server.config import DEFAULT_CONFIG, Config, load_config  # noqa: E402
 from ospatch_server import snapshots  # noqa: E402
 from ospatch_server.db import Database, migrate  # noqa: E402
+from ospatch_server.notifier import Notifier  # noqa: E402
 
 ADMIN = {"X-Ospatch-Actor": "tester"}
 
@@ -150,3 +152,14 @@ def test_campaign_api(client):
     done = client.get(path).json()
     assert done["state"] == "COMPLETED" and done["approved_by"] == "tester"
     assert client.get("/admin/v1/campaigns").json()[0]["counts"] == {"SUCCEEDED": 1}
+
+
+def test_poll_does_not_wait_during_shutdown():
+    async def scenario():
+        notifier = Notifier()
+        notifier.bind(asyncio.get_running_loop())
+        waiting = notifier.subscribe("a")
+        notifier.close()
+        await asyncio.wait_for(waiting.wait(), 1)
+        await asyncio.wait_for(notifier.subscribe("a").wait(), 1)
+    asyncio.run(scenario())
