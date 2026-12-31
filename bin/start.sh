@@ -13,7 +13,7 @@ if pid="$(server_pid)"; then
     exit 0
 fi
 "$PYTHON" -m ospatch_server check-config
-"$PYTHON" -m ospatch_server migrate || die "DB 준비에 실패했습니다. config.yaml의 database 설정을 확인하십시오."
+"$PYTHON" -m ospatch_server migrate || die "DB 준비에 실패했습니다. config.yaml의 database.path와 디스크 여유 공간을 확인하십시오."
 
 cd "$ROOT"
 setsid "$PYTHON" -m ospatch_server serve >>"$LOG_FILE" 2>&1 </dev/null 9>&- &

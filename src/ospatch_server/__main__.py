@@ -1,11 +1,12 @@
 import argparse
 import json
+import sqlite3
 import sys
 import urllib.request
+from datetime import datetime
 
-from pydantic import ValidationError
-
-from .config import load_config
+from . import db
+from .config import PROJECT_ROOT, load_config
 
 
 def health(host: str, port: int) -> int:
@@ -22,32 +23,32 @@ def health(host: str, port: int) -> int:
 
 def main() -> int:
     parser = argparse.ArgumentParser(prog="ospatch_server")
-    parser.add_argument("command", choices=["serve", "migrate", "health", "check-config"])
+    parser.add_argument("command", choices=["serve", "migrate", "backup", "health", "check-config"])
     command = parser.parse_args().command
     try:
         config = load_config()
+        db_path = config.resolve(config.database.path)
         if command == "check-config":
-            config.database_url()
-            config.read_secret(config.admin.token_file)
+            config.read_admin_token()
             return 0
         if command == "health":
             return health(config.server.host, config.server.port)
-
-        from .db import make_sessions, migrate
-
         if command == "migrate":
-            migrate(config.database_url())
+            db.migrate(db_path)
+            return 0
+        if command == "backup":
+            target = PROJECT_ROOT / "var" / "backup" / f"ospatch-{datetime.now():%Y%m%d-%H%M%S}.db"
+            db.backup(db_path, target)
+            print(target)
             return 0
 
         import uvicorn
 
         from .app import create_app
 
-        app = create_app(
-            config, make_sessions(config.database_url()), config.read_secret(config.admin.token_file)
-        )
-    except (OSError, ValueError, ValidationError) as exc:
-        print(f"설정 오류: {exc}", file=sys.stderr)
+        app = create_app(config, db.Database(db_path), config.read_admin_token())
+    except (OSError, ValueError, sqlite3.Error, db.DatabaseError) as exc:
+        print(f"오류: {exc}", file=sys.stderr)
         return 2
     uvicorn.run(
         app, host=config.server.host, port=config.server.port, log_level=config.server.log_level,

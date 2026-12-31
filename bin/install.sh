@@ -18,8 +18,4 @@ if [[ ! -s "$ROOT/var/secrets/admin.token" ]]; then
     "$PYTHON" -c 'import secrets; print(secrets.token_urlsafe(32))' >"$ROOT/var/secrets/admin.token"
     echo "관리자 토큰 생성: var/secrets/admin.token"
 fi
-if [[ ! -s "$ROOT/var/secrets/db.password" ]]; then
-    "$PYTHON" -c 'import secrets; print(secrets.token_hex(24))' >"$ROOT/var/secrets/db.password"
-    echo "DB 비밀번호 생성: var/secrets/db.password (PostgreSQL 계정에 같은 값을 설정하십시오)"
-fi
-echo "설치 완료. PostgreSQL 준비 후 bin/start.sh를 실행하십시오."
+echo "설치 완료. bin/start.sh로 시작하십시오."

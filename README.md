@@ -14,31 +14,24 @@
 | `src/` | 소스 코드, RPM spec, 테스트 |
 | `package/` | 폐쇄망 설치용 wheel, RPM |
 | `design/` | 설계 문서 |
-| `var/` | 실행 중 생성되는 파일(가상환경, 로그, PID, 비밀번호). Git 제외 |
+| `var/` | 실행 중 생성되는 파일(DB, 백업, 로그, PID, 토큰, 가상환경). Git 제외 |
 
 ## Server 설치
 
-`package/README.md`에 따라 파일을 준비하고, Python 3.12와 PostgreSQL을 설치한 뒤 진행한다.
+`package/README.md`에 따라 파일을 준비하고, Python 3.12를 설치한 뒤 진행한다. DB는 SQLite를 사용하므로 별도로 설치하지 않는다.
 
 ```bash
 bin/install.sh
-# install.sh가 만든 비밀번호로 DB 계정을 만든다
-PW="$(cat var/secrets/db.password)"
-sudo -u postgres psql <<SQL
-CREATE USER ospatch PASSWORD '$PW';
-CREATE DATABASE ospatch OWNER ospatch;
-SQL
 bin/start.sh
 bin/tui.sh
 ```
-
-PostgreSQL의 `pg_hba.conf`에서 `127.0.0.1` 비밀번호 접속(`scram-sha-256`)을 허용해야 한다.
 
 | 스크립트 | 기능 |
 |---|---|
 | `start.sh`, `stop.sh`, `restart.sh` | 시작(DB 스키마 갱신 포함), 중지, 재시작 |
 | `status.sh` | 상태 확인. 종료 코드 0 정상, 1 응답 이상, 3 중지 |
 | `tui.sh` | 관리 화면 |
+| `backup.sh` | DB 백업. 실행 중에도 가능하며 `var/backup/`에 저장 |
 | `install.sh` | 폐쇄망 설치 |
 | `download-packages.sh`, `build-agent.sh` | 외부 PC에서 wheel 다운로드, Agent RPM 빌드 |
 
@@ -58,4 +51,13 @@ TUI에서 서버를 선택하고 `a`로 승인하면 인벤토리가 수집된�
 PYTHONPATH=src python3 -m pytest src/tests
 ```
 
-서버 테스트에는 의존성과 전용 PostgreSQL DB가 필요하며, URL을 `OSPATCH_TEST_DATABASE_URL`에 지정한다.
+HTTP API 테스트는 `package/requirements.txt`의 패키지가 있어야 실행되며, 없으면 건너뛴다.
+
+## 복구
+
+```bash
+bin/stop.sh
+rm -f var/data/ospatch.db-wal var/data/ospatch.db-shm
+cp var/backup/ospatch-<시각>.db var/data/ospatch.db
+bin/start.sh
+```

@@ -50,7 +50,7 @@
 | D3 | 업로드 RPM도 내부 repo로 변환해 yum/dnf로 설치 | 의존성 해결과 이력 처리가 R3과 같아진다 |
 | D4 | Agent는 Python 3.6 호환 문법과 표준 라이브러리만 사용 | OS 기본 Python으로 동작하고 pip이 필요 없다 |
 | D5 | 설치는 Agent와 분리된 systemd transient unit에서 실행 | Agent가 재시작되거나 업데이트되어도 설치가 끊기지 않는다 |
-| D6 | 작업 큐는 PostgreSQL로 구현 | 폐쇄망에서 설치하고 관리할 구성요소를 줄인다 |
+| D6 | DB와 작업 큐는 SQLite로 구현 | 폐쇄망에서 따로 설치하고 관리할 구성요소가 없다. 대신 Server 이중화는 어렵다 |
 | D7 | 패치 소스는 변경 불가능한 스냅샷으로 고정 | 개발에서 검증한 버전을 운영에 그대로 적용한다 |
 | D8 | 서명, 인증서, GPG 검증은 기본 비활성화 | 폐쇄망 운영 단순화와 미서명 사내 RPM 배포. 위험은 12장에 기록 |
 | D9 | Agent는 서버별 토큰으로 식별 | 인증서 없이도 이력이 다른 서버와 섞이지 않는다 |
@@ -69,9 +69,9 @@ flowchart TB
 
     subgraph SRV["폐쇄망: Patch Server"]
         API["ospatch-server<br/>FastAPI, RPM 제공"]
-        WK["ospatch-worker<br/>스케줄, repo 생성, 보고서"]
+        WK["백그라운드 작업<br/>스케줄, repo 생성, 보고서"]
         IMP["반입, 해시 검사"]
-        DB[("PostgreSQL")]
+        DB[("SQLite")]
         ST[("RPM 저장소")]
         API --> ST
         API --> DB
@@ -105,8 +105,8 @@ Server와 대상 서버는 외부망에 접속하지 않는다. collector는 외
 | Server OS | EL9 또는 EL10 |
 | Python | 3.12 |
 | API | FastAPI, Uvicorn, Pydantic v2 |
-| DB | PostgreSQL, SQLAlchemy 2, Alembic, psycopg 3 |
-| 작업 큐 | PostgreSQL `FOR UPDATE SKIP LOCKED` |
+| DB | SQLite (Python 내장 `sqlite3`, WAL 모드). 스키마는 번호순 SQL 파일로 관리 |
+| 작업 큐 | SQLite 테이블. `BEGIN IMMEDIATE`로 한 번에 하나씩 가져감 |
 | 관리 화면 | **TUI** (Textual). SSH 접속만으로 사용하며 관리자 API를 호출 |
 | 파일 제공 | Server가 직접 제공. 동시 다운로드가 많으면 nginx를 앞에 추가 |
 | repo 도구 | `createrepo_c`, `rpm` |
@@ -134,17 +134,18 @@ Server의 Python 의존성은 wheel로 묶어 설치 번들에 포함한다. 설
 
 | 프로세스 | 역할 | 권한 |
 |---|---|---|
-| `ospatch-server` | 관리자 API, Agent API, 토큰 확인, RPM 제공 | 비 root |
+| `ospatch-server` | 관리자 API, Agent API, 토큰 확인, RPM 제공, 백그라운드 작업(배포 진행, 만료 처리, 반입, 알림) | 비 root |
 | `ospatch-tui` | 관리자가 실행하는 터미널 화면. DB에 직접 접근하지 않음 | 관리자 계정 |
-| `ospatch-worker` | 배포 진행, 만료 처리, repo 생성, 반입, 알림 | 비 root |
 
-- Server는 한 프로세스로 실행한다. 대기 중인 long-poll을 메모리에서 깨우기 때문이다.
+- Server는 한 프로세스로 실행한다. 대기 중인 long-poll을 메모리에서 깨우고, SQLite 쓰기 경합도 줄이기 위해서다. repo 생성 같은 무거운 작업은 자식 프로세스로 실행한다.
+- Agent의 마지막 연락 시각은 메모리에 모아 30초마다 저장한다. 비정상 종료 시 최대 30초의 연락 시각만 잃으며, 작업 이력은 즉시 저장한다.
+- DB 파일은 로컬 디스크에 둔다. SQLite의 WAL 모드는 네트워크 파일시스템에서 안전하지 않다.
 - RPM 저장소는 읽기 전용으로 제공한다. 업로드는 관리자 API로만 가능하다.
 
 ### 5.1 설정
 
 - Server와 TUI 설정은 `config/config.yaml` 하나로 관리한다. 알 수 없는 키가 있으면 시작하지 않는다.
-- 비밀번호와 토큰은 설정 파일에 쓰지 않고 `var/secrets/`의 파일로 관리한다.
+- 관리자 토큰은 설정 파일에 쓰지 않고 `var/secrets/`의 파일로 관리한다.
 - Agent의 수집 주기 등은 Server가 poll 응답으로 전달한다. 대상 서버에는 접속 주소와 토큰만 둔다. OS 기본 Python에는 YAML 라이브러리가 없어 `agent.conf`는 INI 형식을 쓴다.
 
 ## 6. Agent
@@ -385,7 +386,7 @@ ospatch-bundle-<channel>-<date>/
 
 ### 9.5 폐쇄망 배포물
 
-Server 설치 번들에는 Server RPM, Python wheel, PostgreSQL RPM, EL 버전별 Agent RPM, CentOS 7용 `python3`와 의존 RPM, 설치 문서를 포함한다.
+Server 설치 번들에는 Server RPM, Python 3.12 RPM, Python wheel, EL 버전별 Agent RPM, CentOS 7용 `python3`와 의존 RPM, 설치 문서를 포함한다.
 
 ## 10. 패치 작업 흐름
 
@@ -500,7 +501,7 @@ erDiagram
 ### 11.1 이력 보존 규칙 (R5)
 
 - 서버 1대에 대한 작업 1건은 `jobs` 1행이다. 대상 목록은 campaign 시작 시 고정한다.
-- `job_events`, `job_package_changes`, `audit_logs`는 추가만 가능하다. 애플리케이션 DB 계정에는 UPDATE와 DELETE 권한을 주지 않는다.
+- `job_events`, `job_package_changes`, `audit_logs`는 추가만 가능하다. UPDATE와 DELETE는 트리거로 막는다. 다만 DB 파일에 쓰기 권한이 있는 OS 계정은 트리거를 제거할 수 있으므로 파일 권한을 0600으로 제한하고 백업을 별도 서버에 보관한다.
 - 서버를 폐기해도 행을 지우지 않고 `status=retired`로 바꾼다.
 - 작업 당시의 호스트명과 OS 버전은 작업에 복사해 둔다. 나중에 서버 정보가 바뀌어도 이력은 유지된다.
 - Agent는 Server가 수신을 확인할 때까지 결과를 로컬에 보관한다.
@@ -558,7 +559,7 @@ TLS는 앞단 프록시와 Agent의 `server` 주소 설정으로, GPG 검증은 
 | Server 디스크 부족 | 새 반입과 업로드 차단, 이력 기록용 공간은 별도 확보 |
 | Server 유실 | DB, RPM 저장소, 설정 백업으로 복구 |
 
-백업은 PostgreSQL 기본 백업과 WAL, RPM 저장소, 설정을 대상으로 한다. 복구 절차는 릴리스 전에 실제로 시험한다.
+DB는 `bin/backup.sh`로 실행 중에 백업한다. 파일을 직접 복사하면 WAL의 최신 내용이 빠질 수 있다. RPM 저장소와 `config/`, `var/secrets/`도 함께 백업한다. 복구 절차는 릴리스 전에 실제로 시험한다.
 
 ## 14. 기능 우선순위
 
@@ -566,7 +567,7 @@ TLS는 앞단 프록시와 Agent의 `server` 주소 설정으로, GPG 검증은 
 |---|---|
 | 1차 | 등록, 인벤토리, 세 가지 패치 소스, 폐쇄망 반입, 계획/적용, 서버별 이력, 단계적 배포, 재부팅, 기본 권한과 감사 로그 |
 | 2차 | 유지보수 시간대, 이중 승인, CVE 조회, 전후 스크립트, 알림, 준수율 보고서, LDAP/OIDC |
-| 3차 | 제한적 롤백, 거점별 repo 캐시, Server 이중화, kpatch |
+| 3차 | 제한적 롤백, 거점별 repo 캐시, kpatch, Server 이중화(필요 시 DB를 PostgreSQL로 전환) |
 
 ## 15. 프로젝트 구조
 
@@ -578,7 +579,7 @@ os-patch-server/
 ├── package/                # 폐쇄망 설치 파일
 │   ├── requirements.txt
 │   ├── wheels/             # Python wheel
-│   ├── rpms/               # Python, PostgreSQL 등 OS 패키지
+│   ├── rpms/               # Python 등 OS 패키지
 │   └── agent/              # EL 버전별 Agent RPM
 ├── src/
 │   ├── ospatch_server/     # API, 업무 규칙, DB 모델, migration
@@ -586,7 +587,7 @@ os-patch-server/
 │   ├── ospatch_agent/      # Python 3.6 호환
 │   ├── packaging/agent/    # RPM spec, systemd unit
 │   └── tests/
-└── var/                    # 실행 중 생성(가상환경, 로그, PID, 비밀번호), Git 제외
+└── var/                    # 실행 중 생성(DB, 백업, 로그, PID, 토큰, 가상환경), Git 제외
 ```
 
 Server와 Agent는 지원 Python 버전이 다르므로 코드를 직접 공유하지 않는다. Server는 현재와 직전 버전의 Agent 프로토콜을 지원한다.
@@ -620,6 +621,7 @@ Server와 Agent는 지원 Python 버전이 다르므로 코드를 직접 공유�
 - 서명되지 않은 사내 RPM을 배포한다.
 - 서명, 인증서, GPG 검증은 기본으로 끈다.
 - 관리 화면은 Web이 아닌 TUI로 만든다.
+- DB는 SQLite를 사용한다. Server 이중화는 계획에 없다.
 
 ### 미정
 

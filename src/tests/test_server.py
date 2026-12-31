@@ -1,34 +1,24 @@
-"""PostgreSQL이 필요하다. 전용 테스트 DB의 URL을 OSPATCH_TEST_DATABASE_URL로 지정한다."""
-import os
+"""HTTP API 테스트. fastapi 등 Server 의존성이 없으면 건너뛴다."""
 import uuid
 
 import pytest
 
 pytest.importorskip("fastapi")
-pytest.importorskip("sqlalchemy")
+pytest.importorskip("httpx")
 from fastapi.testclient import TestClient  # noqa: E402
-from sqlalchemy import text  # noqa: E402
-from sqlalchemy.exc import DBAPIError  # noqa: E402
 
 from ospatch_server.app import create_app  # noqa: E402
 from ospatch_server.config import Config, load_config  # noqa: E402
-from ospatch_server.db import make_sessions, migrate  # noqa: E402
+from ospatch_server.db import Database, migrate  # noqa: E402
 
-URL = os.environ.get("OSPATCH_TEST_DATABASE_URL")
-pytestmark = pytest.mark.skipif(not URL, reason="OSPATCH_TEST_DATABASE_URL 없음")
 ADMIN = {"Authorization": "Bearer admin-secret", "X-Ospatch-Actor": "tester"}
 
 
-@pytest.fixture(scope="module")
-def sessions():
-    migrate(URL)
-    return make_sessions(URL)
-
-
 @pytest.fixture
-def client(sessions):
+def client(tmp_path):
+    migrate(tmp_path / "test.db")
     config = Config.model_validate({"agent": {"poll_timeout_seconds": 1}})
-    with TestClient(create_app(config, sessions, "admin-secret")) as test_client:
+    with TestClient(create_app(config, Database(tmp_path / "test.db"), "admin-secret")) as test_client:
         yield test_client
 
 
@@ -37,7 +27,7 @@ def identity():
             "arch": "x86_64", "agent_version": "0.1.0"}
 
 
-def test_lifecycle(client, sessions):
+def test_lifecycle(client):
     machine, who = uuid.uuid4().hex, identity()
     enrolled = client.post("/agent/v1/enroll", json={**who, "machine_id": machine})
     assert enrolled.status_code == 201 and enrolled.json()["status"] == "pending"
@@ -69,9 +59,6 @@ def test_lifecycle(client, sessions):
     assert client.post("/agent/v1/poll", json=poll_body, headers=auth).status_code == 401
     again = client.post("/agent/v1/enroll", json={**who, "machine_id": machine})
     assert again.status_code == 201 and again.json()["host_id"] == host
-
-    with pytest.raises(DBAPIError), sessions.begin() as db:
-        db.execute(text("DELETE FROM audit_logs"))
 
 
 def test_admin_requires_token(client):

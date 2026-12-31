@@ -25,8 +25,8 @@ bin/download-packages.sh
 이미 설치된 의존성도 포함하도록 `--alldeps`를 사용한다.
 
 ```bash
-# Patch Server (EL9): 패키지 이름과 제공 여부는 사용하는 마이너 버전에서 확인한다
-dnf download --resolve --alldeps --destdir rpms/server python3.12 postgresql-server
+# Patch Server (EL9)의 Python 3.12: 제공 여부는 사용하는 마이너 버전에서 확인한다
+dnf download --resolve --alldeps --destdir rpms/server python3.12
 # CentOS 7 대상 서버: Agent에 python3가 필요하다
 repotrack -a x86_64 -p rpms/centos7 python3
 ```

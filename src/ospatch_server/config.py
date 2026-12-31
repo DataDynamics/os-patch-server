@@ -5,8 +5,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
-from sqlalchemy import URL
+from pydantic import BaseModel, ConfigDict, Field
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG = PROJECT_ROOT / "config" / "config.yaml"
@@ -23,11 +22,7 @@ class ServerConfig(Section):
 
 
 class DatabaseConfig(Section):
-    host: str = "127.0.0.1"
-    port: int = Field(5432, ge=1, le=65535)
-    name: str = "ospatch"
-    user: str = "ospatch"
-    password_file: Path = Path("var/secrets/db.password")
+    path: Path = Path("var/data/ospatch.db")
 
 
 class AdminConfig(Section):
@@ -57,25 +52,16 @@ class Config(Section):
     agent: AgentConfig = AgentConfig()
     tui: TuiConfig = TuiConfig()
 
-    _root: Path = PrivateAttr(default=PROJECT_ROOT)
+    @staticmethod
+    def resolve(path: Path) -> Path:
+        return path if path.is_absolute() else PROJECT_ROOT / path
 
-    def read_secret(self, path: Path) -> str:
-        full = path if path.is_absolute() else self._root / path
-        value = full.read_text(encoding="utf-8").strip()
-        if not value:
-            raise ValueError(f"비밀 파일이 비어 있습니다: {full}")
-        return value
-
-    def database_url(self) -> URL:
-        db = self.database
-        return URL.create(
-            "postgresql+psycopg",
-            username=db.user,
-            password=self.read_secret(db.password_file),
-            host=db.host,
-            port=db.port,
-            database=db.name,
-        )
+    def read_admin_token(self) -> str:
+        path = self.resolve(self.admin.token_file)
+        token = path.read_text(encoding="utf-8").strip()
+        if not token:
+            raise ValueError(f"관리자 토큰 파일이 비어 있습니다: {path}")
+        return token
 
 
 def load_config(path: str | Path | None = None) -> Config:

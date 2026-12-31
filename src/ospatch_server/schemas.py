@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints
 
 Text = Annotated[str, StringConstraints(min_length=1, max_length=255, pattern=r"^[^\x00-\x1f\x7f]+$")]
 MachineId = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{32}$")]
@@ -36,8 +36,6 @@ class PollResponse(BaseModel):
 
 
 class PackageIn(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
     name: Text
     epoch: int = Field(ge=0, le=2**31 - 1)
     version: Text
@@ -67,8 +65,6 @@ class InventoryRequest(BaseModel):
 
 
 class HostOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
     id: uuid.UUID
     machine_id: str
     hostname: str
@@ -90,8 +86,6 @@ class HostOut(BaseModel):
 
 
 class PackageOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
     name: str
     epoch: int
     version: str
@@ -100,8 +94,6 @@ class PackageOut(BaseModel):
 
 
 class AuditOut(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
     id: int
     created_at: datetime
     actor: str
