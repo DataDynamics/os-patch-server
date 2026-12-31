@@ -1,8 +1,8 @@
 import uuid
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Literal
 
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints, model_validator
 
 Text = Annotated[str, StringConstraints(min_length=1, max_length=255, pattern=r"^[^\x00-\x1f\x7f]+$")]
 MachineId = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{32}$")]
@@ -26,6 +26,14 @@ class EnrollResponse(BaseModel):
 class PollRequest(BaseModel):
     machine_id: MachineId
     agent_version: Text
+    # Agent가 갖고 있는 끝나지 않은 작업. 작업 기능이 없는 Agent는 보내지 않는다.
+    active_jobs: list[uuid.UUID] | None = Field(None, max_length=100)
+
+
+class JobSpec(BaseModel):
+    id: uuid.UUID
+    type: str
+    params: dict
 
 
 class PollResponse(BaseModel):
@@ -33,6 +41,7 @@ class PollResponse(BaseModel):
     collect_inventory: bool
     inventory_interval_seconds: int
     poll_timeout_seconds: int
+    job: JobSpec | None = None
 
 
 class PackageIn(BaseModel):
@@ -101,3 +110,106 @@ class AuditOut(BaseModel):
     target: str
     detail: dict
     source_ip: str | None
+
+
+PackageName = Annotated[str, StringConstraints(max_length=255, pattern=r"^[A-Za-z0-9][A-Za-z0-9._+-]*$")]
+PackageGlob = Annotated[str, StringConstraints(max_length=255, pattern=r"^[A-Za-z0-9*?][A-Za-z0-9._+*?-]*$")]
+RepoId = Annotated[str, StringConstraints(max_length=255, pattern=r"^[A-Za-z0-9][A-Za-z0-9._:+-]*$")]
+
+
+class PlanRequest(BaseModel):
+    mode: Literal["all", "security", "packages"] = "all"
+    packages: list[PackageName] = Field([], max_length=1000)
+    exclude: list[PackageGlob] = Field([], max_length=1000)
+    # 비어 있으면 서버에서 활성화된 repo를 모두 사용한다.
+    repos: list[RepoId] = Field([], max_length=100)
+
+    @model_validator(mode="after")
+    def check_packages(self):
+        if (self.mode == "packages") != bool(self.packages):
+            raise ValueError("패키지 목록은 packages 방식에서만, 하나 이상 지정해야 합니다")
+        return self
+
+
+class JobCreated(BaseModel):
+    id: uuid.UUID
+
+
+class ChangeItem(BaseModel):
+    action: Literal["install", "upgrade", "downgrade", "remove"]
+    name: Text
+    arch: Text
+    old_evr: str = Field("", max_length=300)
+    new_evr: str = Field("", max_length=300)
+    repo: str = Field("", max_length=255)
+
+
+class EventIn(BaseModel):
+    seq: int = Field(ge=1)
+    state: Literal["PRECHECK", "DOWNLOADING", "INSTALLING", "VERIFYING"]
+    message: str = Field(max_length=2000)
+    time: str = Field(max_length=40)
+
+
+class LogChunk(BaseModel):
+    offset: int = Field(ge=0)
+    length: int = Field(ge=0, le=1024 * 1024)
+    data: str
+
+
+class ResultIn(BaseModel):
+    success: bool
+    code: str | None = Field(None, max_length=50)
+    message: str = Field(max_length=4000)
+    changes: list[ChangeItem] = Field([], max_length=20000)
+    plan_sha256: str | None = Field(None, max_length=64)
+    download_bytes: int | None = None
+    transaction_id: str | None = Field(None, max_length=50)
+    reboot_required: bool | None = None
+    reboot_reason: str | None = Field(None, max_length=500)
+    warnings: list[str] = Field([], max_length=200)
+
+
+class ReportRequest(BaseModel):
+    events: list[EventIn] = Field([], max_length=1000)
+    log: LogChunk | None = None
+    result: ResultIn | None = None
+
+
+class ReportResponse(BaseModel):
+    log_offset: int
+
+
+class JobOut(BaseModel):
+    id: uuid.UUID
+    host_id: uuid.UUID
+    type: str
+    state: str
+    params: dict
+    plan_job_id: uuid.UUID | None
+    hostname: str
+    os_id: str
+    os_version: str
+    requested_by: str
+    created_at: datetime
+    expires_at: datetime
+    finished_at: datetime | None
+    failure_code: str | None
+    message: str | None
+    result: dict | None
+
+
+class EventOut(BaseModel):
+    state: str
+    message: str
+    agent_time: str | None
+    received_at: datetime
+
+
+class JobDetail(JobOut):
+    events: list[EventOut]
+    changes: list[ChangeItem]
+
+
+class JobLog(BaseModel):
+    log: str

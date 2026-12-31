@@ -33,13 +33,13 @@ def hash_token(token: str) -> str:
     return hashlib.sha256(token.encode()).hexdigest()
 
 
-def _audit(db: Connection, actor: str, action: str, host_id: str, hostname: str,
-           status: str, ip: str | None) -> None:
+def audit(db: Connection, actor: str, action: str, target: str, ip: str | None,
+          hostname: str, status: str) -> None:
     detail = json.dumps({"hostname": hostname, "status": status}, ensure_ascii=False)
     db.execute(
         "INSERT INTO audit_logs (created_at, actor, action, target, detail, source_ip)"
         " VALUES (?, ?, ?, ?, ?, ?)",
-        (timestamp(), actor, action, host_id, detail, ip),
+        (timestamp(), actor, action, target, detail, ip),
     )
 
 
@@ -83,7 +83,7 @@ def enroll(db: Connection, req: dict, ip: str | None, auto_approve_cidrs=()) -> 
         "INSERT INTO host_tokens (token_hash, host_id, issued_at) VALUES (?, ?, ?)",
         (hash_token(token), values["id"], values["now"]),
     )
-    _audit(db, "agent", "host.enroll", values["id"], req["hostname"], status, ip)
+    audit(db, "agent", "host.enroll", values["id"], ip, req["hostname"], status)
     return {"host_id": values["id"], "token": token, "status": status}
 
 
@@ -200,4 +200,4 @@ def host_action(db: Connection, host_id: str, action: str, actor: str, ip: str |
     else:
         raise ServiceError(404, "알 수 없는 작업입니다")
     db.execute("UPDATE hosts SET status = ? WHERE id = ?", (status, host_id))
-    _audit(db, actor, f"host.{action}", host_id, host["hostname"], status, ip)
+    audit(db, actor, f"host.{action}", host_id, ip, host["hostname"], status)

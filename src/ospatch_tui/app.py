@@ -1,14 +1,13 @@
-from datetime import datetime
-
 from rich.text import Text
 from textual import on, work
 from textual.app import App, ComposeResult
 from textual.binding import Binding
-from textual.containers import Horizontal, Vertical
-from textual.screen import ModalScreen, Screen
-from textual.widgets import Button, DataTable, Footer, Header, Input, Static
+from textual.screen import Screen
+from textual.widgets import DataTable, Footer, Header, Input, Static
 
 from .client import AdminClient, ApiError
+from .common import ConfirmScreen, fill, local_time
+from .jobs import JobScreen, JobsScreen, PlanScreen
 
 STATUS = {
     "pending": ("승인 대기", "yellow"), "approved": ("승인", "green"), "retired": ("폐기", "dim"),
@@ -17,10 +16,6 @@ ACTIONS = {
     "approve": "승인", "inventory": "인벤토리 수집 요청",
     "reset-token": "토큰 초기화(재등록 필요)", "retire": "폐기",
 }
-
-
-def local_time(value: str | None) -> str:
-    return datetime.fromisoformat(value).astimezone().strftime("%m-%d %H:%M:%S") if value else "-"
 
 
 def os_text(host: dict) -> Text:
@@ -36,45 +31,12 @@ def reboot_text(host: dict) -> Text:
     }[host["reboot_required"]]
 
 
-def fill(table: DataTable, rows: list[tuple[str, list]]) -> None:
-    """선택한 행과 스크롤 위치를 유지하면서 내용을 바꾼다."""
-    selected = None
-    if table.row_count:
-        selected = table.coordinate_to_cell_key(table.cursor_coordinate).row_key.value
-    scroll_y = table.scroll_y
-    table.clear()
-    for key, cells in rows:
-        table.add_row(*cells, key=key)
-    keys = [key for key, _ in rows]
-    if selected in keys:
-        table.move_cursor(row=keys.index(selected), scroll=False)
-        table.scroll_to(y=scroll_y, animate=False)
-
-
-class ConfirmScreen(ModalScreen[bool]):
-    BINDINGS = [Binding("escape", "dismiss(False)", "취소")]
-
-    def __init__(self, message: str) -> None:
-        super().__init__()
-        self.message = message
-
-    def compose(self) -> ComposeResult:
-        with Vertical(id="dialog"):
-            yield Static(self.message, markup=False)
-            with Horizontal():
-                yield Button("취소", id="no")
-                yield Button("실행", id="yes", variant="error")
-
-    @on(Button.Pressed)
-    def pressed(self, event: Button.Pressed) -> None:
-        self.dismiss(event.button.id == "yes")
-
-
 class ActionScreen(Screen):
     """서버 작업 키를 목록과 상세 화면에서 함께 사용한다."""
 
     BINDINGS = [
         Binding("a", "host('approve')", "승인"),
+        Binding("p", "plan", "패치"),
         Binding("i", "host('inventory')", "인벤토리 수집"),
         Binding("t", "host('reset-token')", "토큰 초기화"),
         Binding("x", "host('retire')", "폐기"),
@@ -96,6 +58,21 @@ class ActionScreen(Screen):
         self.query_one(DataTable).focus()
 
     @work
+    async def action_plan(self) -> None:
+        host = self.current_host()
+        if host is None:
+            return
+        request = await self.app.push_screen_wait(PlanScreen(host))
+        if request is None:
+            return
+        try:
+            job_id = await self.app.client.create_plan(host["id"], request)
+        except ApiError as exc:
+            self.notify(str(exc), severity="error", markup=False)
+            return
+        self.app.push_screen(JobScreen(job_id))
+
+    @work
     async def action_host(self, action: str) -> None:
         host = self.current_host()
         if host is None:
@@ -115,7 +92,11 @@ class ActionScreen(Screen):
 
 
 class HostsScreen(ActionScreen):
-    BINDINGS = [Binding("l", "audit", "감사 로그"), Binding("q", "app.quit", "종료")]
+    BINDINGS = [
+        Binding("j", "jobs", "작업 이력"),
+        Binding("l", "audit", "감사 로그"),
+        Binding("q", "app.quit", "종료"),
+    ]
 
     def __init__(self) -> None:
         super().__init__()
@@ -179,12 +160,15 @@ class HostsScreen(ActionScreen):
         if host := self.current_host():
             self.app.push_screen(HostScreen(host))
 
+    def action_jobs(self) -> None:
+        self.app.push_screen(JobsScreen())
+
     def action_audit(self) -> None:
         self.app.push_screen(AuditScreen())
 
 
 class HostScreen(ActionScreen):
-    BINDINGS = [Binding("escape", "app.pop_screen", "뒤로")]
+    BINDINGS = [Binding("j", "jobs", "작업 이력"), Binding("escape", "app.pop_screen", "뒤로")]
 
     def __init__(self, host: dict) -> None:
         super().__init__()
@@ -203,6 +187,9 @@ class HostScreen(ActionScreen):
         table.add_columns("패키지", "버전", "아키텍처")
         table.focus()
         self.load()
+
+    def action_jobs(self) -> None:
+        self.app.push_screen(JobsScreen(self.host))
 
     def current_host(self) -> dict:
         return self.host
@@ -277,10 +264,11 @@ class PatchApp(App):
     CSS = """
     #summary, #info { height: auto; padding: 0 1; background: $panel; }
     DataTable { height: 1fr; }
-    ConfirmScreen { align: center middle; }
-    #dialog { width: 60; height: auto; padding: 1 2; border: thick $warning; background: $surface; }
+    ConfirmScreen, PlanScreen { align: center middle; }
+    #dialog { width: 76; max-height: 100%; height: auto; padding: 1 2; border: thick $warning; background: $surface; }
     #dialog Horizontal { height: auto; margin-top: 1; align-horizontal: right; }
     #dialog Button { margin-left: 2; }
+    #events { height: auto; max-height: 11; padding: 0 1; }
     """
 
     def __init__(self, client: AdminClient, refresh_seconds: int) -> None:

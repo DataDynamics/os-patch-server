@@ -18,6 +18,10 @@ class Presence:
         with self._lock:
             return dict(self._latest.get(host_id, {}))
 
+    def last_seen(self) -> dict[str, str]:
+        with self._lock:
+            return {host_id: item["last_seen_at"] for host_id, item in self._latest.items()}
+
     def take_dirty(self) -> dict[str, dict]:
         with self._lock:
             taken = {host_id: self._latest[host_id] for host_id in self._dirty}

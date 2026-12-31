@@ -10,13 +10,13 @@ from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from . import __version__, schemas, service
+from . import __version__, jobs, schemas, service
 from .config import Config
 from .db import Database
 from .notifier import Notifier
 from .presence import Presence
 
-PRESENCE_FLUSH_SECONDS = 30
+HOUSEKEEPING_SECONDS = 30
 log = logging.getLogger("ospatch")
 
 bearer = HTTPBearer()
@@ -34,32 +34,31 @@ def create_app(config: Config, database: Database) -> FastAPI:
     notifier = Notifier()
     presence = Presence()
 
-    def flush_presence() -> None:
+    def housekeeping() -> None:
         items = presence.take_dirty()
-        if not items:
-            return
         try:
             with database.write() as db:
                 service.save_presence(db, items)
+                jobs.sweep(db, presence.last_seen(), config.jobs.unknown_after_seconds)
         except sqlite3.Error:
             presence.restore(items)
-            log.exception("마지막 연락 시각 저장 실패, 다음 주기에 다시 시도합니다")
+            log.exception("주기 작업 실패, 다음 주기에 다시 시도합니다")
 
-    async def flush_loop() -> None:
+    async def housekeeping_loop() -> None:
         while True:
-            await asyncio.sleep(PRESENCE_FLUSH_SECONDS)
-            await run_in_threadpool(flush_presence)
+            await asyncio.sleep(HOUSEKEEPING_SECONDS)
+            await run_in_threadpool(housekeeping)
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         notifier.bind(asyncio.get_running_loop())
-        task = asyncio.create_task(flush_loop())
+        task = asyncio.create_task(housekeeping_loop())
         try:
             yield
         finally:
             task.cancel()
             await asyncio.gather(task, return_exceptions=True)
-            flush_presence()
+            housekeeping()
             database.close()
 
     # 폐쇄망에서는 CDN을 쓰는 기본 문서 화면이 동작하지 않으므로 끈다.
@@ -98,23 +97,33 @@ def create_app(config: Config, database: Database) -> FastAPI:
 
     @app.post("/agent/v1/poll")
     async def poll(req: schemas.PollRequest, cred: Credentials, ip: ClientIp) -> schemas.PollResponse:
-        def touch():
+        active_jobs = None if req.active_jobs is None else [str(job) for job in req.active_jobs]
+
+        def check(first: bool):
             with database.read() as db:
                 host = service.poll(db, cred.credentials, req.machine_id)
+                job = jobs.active_job(db, host["id"])
             presence.touch(
                 host["id"], last_seen_at=service.timestamp(), ip_address=ip,
                 agent_version=req.agent_version)
-            return host
+            spec = None
+            if host["status"] == service.APPROVED and jobs.needs_dispatch(job, active_jobs, first):
+                with database.write() as db:
+                    spec = jobs.dispatch(db, host["id"], active_jobs, first)
+            return host, spec
 
-        host = await run_in_threadpool(touch)
+        host, job = await run_in_threadpool(check, True)
         event = notifier.subscribe(host["id"])
         try:
-            # 구독 전에 들어온 변경을 놓치지 않도록 구독 후 다시 읽는다.
-            current = await run_in_threadpool(touch)
-            if current["status"] == host["status"] and not service.needs_inventory(current):
+            current = host
+            if job is None:
+                # 구독 전에 들어온 변경을 놓치지 않도록 구독 후 다시 읽는다.
+                current, job = await run_in_threadpool(check, False)
+            if (job is None and current["status"] == host["status"]
+                    and not service.needs_inventory(current)):
                 try:
                     await asyncio.wait_for(event.wait(), config.agent.poll_timeout_seconds)
-                    current = await run_in_threadpool(touch)
+                    current, job = await run_in_threadpool(check, False)
                 except TimeoutError:
                     pass
         finally:
@@ -124,7 +133,20 @@ def create_app(config: Config, database: Database) -> FastAPI:
             collect_inventory=service.needs_inventory(current),
             inventory_interval_seconds=config.agent.inventory_interval_seconds,
             poll_timeout_seconds=config.agent.poll_timeout_seconds,
+            job=job,
         )
+
+    @app.put("/agent/v1/jobs/{job_id}/report")
+    def put_report(
+        job_id: uuid.UUID, req: schemas.ReportRequest, cred: Credentials
+    ) -> schemas.ReportResponse:
+        with database.write() as db:
+            response = jobs.report(db, cred.credentials, str(job_id), req.model_dump())
+            host_id = service.authenticate(db, cred.credentials)["id"]
+        if req.result:
+            log.info("작업 결과: %s, 성공 %s, %s", job_id, req.result.success, req.result.code or "-")
+            notifier.notify(host_id)
+        return response
 
     @app.put("/agent/v1/inventory", status_code=204)
     def put_inventory(req: schemas.InventoryRequest, cred: Credentials) -> None:
@@ -155,16 +177,61 @@ def create_app(config: Config, database: Database) -> FastAPI:
         with database.read() as db:
             return service.list_packages(db, str(host_id), q)
 
+    Actor = Annotated[str, Header(alias="X-Ospatch-Actor", max_length=100)]
+    expire = config.jobs.expire_minutes
+
+    @app.get("/admin/v1/jobs", dependencies=admin)
+    def job_list(
+        host_id: uuid.UUID | None = None, limit: Annotated[int, Query(ge=1, le=1000)] = 200
+    ) -> list[schemas.JobOut]:
+        with database.read() as db:
+            return jobs.list_jobs(db, str(host_id) if host_id else None, limit)
+
+    @app.get("/admin/v1/jobs/{job_id}", dependencies=admin)
+    def job_detail(job_id: uuid.UUID) -> schemas.JobDetail:
+        with database.read() as db:
+            return jobs.job_detail(db, str(job_id))
+
+    @app.get("/admin/v1/jobs/{job_id}/log", dependencies=admin)
+    def job_log(job_id: uuid.UUID) -> schemas.JobLog:
+        with database.read() as db:
+            return {"log": jobs.job_log(db, str(job_id))}
+
+    # 아래의 /{action} 경로보다 먼저 등록해야 한다.
+    @app.post("/admin/v1/hosts/{host_id}/plans", dependencies=admin, status_code=201)
+    def create_plan(
+        host_id: uuid.UUID, req: schemas.PlanRequest, ip: ClientIp, actor: Actor = "admin"
+    ) -> schemas.JobCreated:
+        with database.write() as db:
+            job_id = jobs.create_plan(db, str(host_id), req.model_dump(), actor, ip, expire)
+        log.info("미리 보기 작업 생성: %s, 서버 %s, 작업자 %r", job_id, host_id, actor)
+        notifier.notify(str(host_id))
+        return {"id": job_id}
+
+    @app.post("/admin/v1/jobs/{job_id}/apply", dependencies=admin, status_code=201)
+    def create_apply(job_id: uuid.UUID, ip: ClientIp, actor: Actor = "admin") -> schemas.JobCreated:
+        with database.write() as db:
+            apply_id, host_id = jobs.create_apply(db, str(job_id), actor, ip, expire)
+        log.info("설치 작업 생성: %s, 서버 %s, 작업자 %r", apply_id, host_id, actor)
+        notifier.notify(host_id)
+        return {"id": apply_id}
+
+    @app.post("/admin/v1/jobs/{job_id}/cancel", dependencies=admin, status_code=204)
+    def cancel_job(job_id: uuid.UUID, ip: ClientIp, actor: Actor = "admin") -> None:
+        with database.write() as db:
+            jobs.cancel(db, str(job_id), actor, ip)
+        log.info("작업 취소: %s, 작업자 %r", job_id, actor)
+
     @app.post("/admin/v1/hosts/{host_id}/{action}", dependencies=admin, status_code=204)
     def host_action(
         host_id: uuid.UUID,
         action: Literal["approve", "inventory", "retire", "reset-token"],
         ip: ClientIp,
-        x_ospatch_actor: Annotated[str, Header(max_length=100)] = "admin",
+        actor: Actor = "admin",
     ) -> None:
         with database.write() as db:
-            service.host_action(db, str(host_id), action, x_ospatch_actor, ip)
-        log.info("관리자 작업: %s, 서버 %s, 작업자 %r", action, host_id, x_ospatch_actor)
+            service.host_action(db, str(host_id), action, actor, ip)
+        log.info("관리자 작업: %s, 서버 %s, 작업자 %r", action, host_id, actor)
         notifier.notify(str(host_id))
 
     @app.get("/admin/v1/audit", dependencies=admin)

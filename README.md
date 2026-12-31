@@ -3,7 +3,7 @@
 폐쇄망의 CentOS 7, Rocky 8/9/10 서버에 보안 패치를 일괄 적용하는 서버와 Agent.
 설계는 [design/architecture.md](design/architecture.md)를 참고한다.
 
-현재 구현 범위는 **M1(Agent 등록, 승인, 인벤토리)**이다. 패치 설치 기능은 아직 없다.
+현재 구현 범위는 **M1(Agent 등록, 승인, 인벤토리)**과 **M2(한 서버의 패치 미리 보기, 설치, 이력)**이다. RPM 업로드(M3), 일괄 배포와 재부팅(M4)은 아직 없다.
 
 ## 디렉터리
 
@@ -42,7 +42,7 @@ TUI에는 로그인이 없다. 관리자 기능은 Patch Server 자신에서 온
 ## Agent 설치
 
 ```bash
-sudo dnf install --nogpgcheck ./ospatch-agent-0.1.0-1.el9.noarch.rpm   # CentOS 7은 yum, el7
+sudo dnf install --nogpgcheck ./ospatch-agent-0.2.0-1.el9.noarch.rpm   # CentOS 7은 yum, el7
 sudo ospatch-agent enroll --server http://<Patch Server>:11111
 sudo /usr/lib/ospatch-agent/bin/agent-start.sh
 ```
@@ -59,6 +59,20 @@ Agent 스크립트는 RPM과 함께 대상 서버의 `/usr/lib/ospatch-agent/bin
 Agent 로그는 대상 서버에서 `journalctl -u ospatch-agent`로 확인한다.
 
 TUI에서 서버를 선택하고 `a`로 승인하면 인벤토리가 수집된다.
+
+## 패치 설치
+
+TUI에서 서버를 선택하고 `p`를 누른다.
+
+1. 대상(전체, 보안만, 지정 패키지), 제외할 패키지, 사용할 repo를 정한다. 설치하지 않고 변경 목록만 계산한다.
+2. 목록을 확인하고 `u`를 누르면 설치한다. 그사이 서버나 repo가 바뀌어 내용이 달라지면 설치하지 않는다.
+3. 결과와 실제로 바뀐 패키지는 작업 이력(`j`)에 남고, 설치 로그는 `o`로 본다.
+
+- 대상 서버에 이미 설정된 yum/dnf repo를 사용한다. GPG 검증은 이 작업에서만 끄며 서버의 repo 설정은 바꾸지 않는다.
+- 접속되지 않는 repo가 하나라도 있으면 실패한다. 폐쇄망에서는 내부 repo ID만 지정한다.
+- 재부팅이 필요하면 표시만 하고 자동으로 재부팅하지 않는다.
+- CentOS 7은 보안 권고 정보가 없어 "보안 업데이트만"을 쓸 수 없다.
+- Agent 0.2.0 이상이 필요하다. 대상 서버의 작업 기록은 `/var/lib/ospatch/jobs/`에 있다.
 
 ## 테스트
 

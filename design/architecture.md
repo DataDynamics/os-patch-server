@@ -2,7 +2,7 @@
 
 | 항목 | 내용 |
 |---|---|
-| 상태 | M1 구현 중 |
+| 상태 | M1, M2 구현. M3 이후 미구현 |
 | 작성일 | 2026-12-31 |
 | 대상 OS | CentOS 7, Rocky Linux 8 / 9 / 10 (주 대상). RHEL은 호환 대상 |
 | 운영 환경 | 폐쇄망 (외부망 접속 불가) |
@@ -185,8 +185,7 @@ Agent는 **root 서비스로 실행**한다. dnf 실행을 허용한 sudoers 계
 | `/etc/ospatch/agent.conf` | Server 주소, 로컬 정책 |
 | `/etc/ospatch/token` | 서버별 인증 토큰 (root 소유, 0600) |
 | `/etc/ospatch/hooks.d/` | 서버 관리자가 등록한 전후 스크립트 |
-| `/var/lib/ospatch/state.db` | SQLite: 진행 상태, 미전송 이벤트 |
-| `/var/lib/ospatch/jobs/<job_id>/` | 작업 명세, 계획, 로그, 결과 |
+| `/var/lib/ospatch/jobs/<job_id>/` | 작업 명세, 이벤트, 로그, 결과. 파일 유무로 진행 상태를 판단. 보고 후 90일 보관 |
 
 ### 6.4 작업 타입
 
@@ -210,7 +209,7 @@ sequenceDiagram
     A->>S: long-poll
     S-->>A: 작업 명세
     A->>A: 대상, 만료, 중복 확인
-    A->>A: 상태를 SQLite에 기록
+    A->>A: 작업 디렉터리에 기록
     A->>R: systemd-run으로 시작
     R->>P: 사전 점검, 다운로드, 설치
     R->>R: result.json 원자적 저장
@@ -237,7 +236,7 @@ class PackageManager:
 
 - `YumAdapter`(EL7)는 계획 계산에 Python 2용 보조 스크립트를 호출하고 JSON으로 결과를 받는다.
 - `DnfAdapter`(EL8~10)는 별도 프로세스에서 `dnf` Python API로 계획을 계산한다.
-- 실제 설치는 CLI로 실행한다. 화면 출력은 로그로만 보관하고 성공 판정에 쓰지 않는다.
+- 계획 계산과 설치를 한 프로세스에서 API로 이어서 실행한다(dnf-automatic, yum-cron과 같은 방식). 확인한 계획과 실제 설치 사이에 다른 변경이 끼어들 틈이 없다. 출력은 로그로만 보관한다.
 - 성공 여부는 종료 코드와 **설치 전후 RPM DB 비교**로 판정한다.
 
 ## 7. 통신
@@ -249,11 +248,10 @@ class PackageManager:
 | POST | `/agent/v1/enroll` | 등록, 토큰 발급 (유일하게 토큰 없이 호출) |
 | POST | `/agent/v1/poll` | 상태 보고, 작업 수신 (최대 30초 대기) |
 | PUT | `/agent/v1/inventory` | 인벤토리 전송 |
-| POST | `/agent/v1/jobs/{id}/events` | 상태 이벤트 전송 |
-| POST | `/agent/v1/jobs/{id}/logs` | 로그 조각 전송 |
-| PUT | `/agent/v1/jobs/{id}/result` | 최종 결과 전송 |
+| PUT | `/agent/v1/jobs/{id}/report` | 상태 이벤트, 로그 조각, 최종 결과 전송 |
 
 - 이벤트에는 작업별 순번을 붙인다. Server는 `(job_id, seq)`로 중복을 제거하므로 재전송이 안전하다.
+- Agent는 poll마다 끝나지 않은 작업 ID를 알린다. Server는 응답이 유실된 작업을 다시 전달하고, Agent에서 사라진 작업은 `AGENT_LOST_JOB`으로 실패 처리한다.
 - 재연결 시 무작위 지연과 지수 백오프를 적용해 Server 재시작 직후의 동시 접속을 분산한다.
 - Server는 토큰의 host와 요청한 작업의 host가 일치하는지 항상 확인한다.
 
@@ -414,7 +412,6 @@ stateDiagram-v2
     PRECHECK --> FAILED
     DOWNLOADING --> INSTALLING
     DOWNLOADING --> FAILED
-    DOWNLOADING --> CANCELLED
     INSTALLING --> VERIFYING
     INSTALLING --> REBOOT_PENDING
     INSTALLING --> FAILED
@@ -432,7 +429,7 @@ stateDiagram-v2
     EXPIRED --> [*]
 ```
 
-- 취소는 `INSTALLING` 이전에만 가능하다. RPM 트랜잭션을 강제로 종료하면 RPM DB가 손상될 수 있다.
+- 현재 취소는 Agent에 전달하기 전(`PENDING`)에만 가능하다. RPM 트랜잭션을 강제로 종료하면 RPM DB가 손상될 수 있다.
 - 설치 중 연락이 끊기면 실패로 단정하지 않고 `UNKNOWN`으로 둔다. Agent가 돌아오면 실제 상태로 판정한다.
 - `UNKNOWN`은 배포 중단 기준에서 실패로 계산하고, 자동 재시도하지 않는다.
 - 재부팅을 하지 않는 정책이면 `SUCCEEDED`로 끝내되 `reboot_required=true`를 별도로 표시한다.

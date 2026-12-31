@@ -46,6 +46,11 @@ class AgentConfig(Section):
     offline_after_seconds: int = Field(120, ge=30)
 
 
+class JobsConfig(Section):
+    expire_minutes: int = Field(60, ge=1)
+    unknown_after_seconds: int = Field(900, ge=120)
+
+
 class TuiConfig(Section):
     server_url: str | None = None
     refresh_seconds: int = Field(10, ge=2)
@@ -58,6 +63,7 @@ class Config(Section):
     admin: AdminConfig = AdminConfig()
     enrollment: EnrollmentConfig = EnrollmentConfig()
     agent: AgentConfig = AgentConfig()
+    jobs: JobsConfig = JobsConfig()
     tui: TuiConfig = TuiConfig()
 
     def local_url(self) -> str:

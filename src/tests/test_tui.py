@@ -8,6 +8,7 @@ pytest.importorskip("httpx")
 from textual.widgets import DataTable, Input, Static  # noqa: E402
 
 from ospatch_tui.app import AuditScreen, HostScreen, PatchApp  # noqa: E402
+from ospatch_tui.jobs import JobScreen, JobsScreen, LogScreen  # noqa: E402
 from ospatch_tui.client import ApiError  # noqa: E402
 
 
@@ -42,6 +43,31 @@ class FakeClient:
         return [{"id": 1, "created_at": "2026-12-31T00:00:00Z", "actor": "kim", "source_ip": None,
                  "action": "host.approve", "detail": {"hostname": "web-1", "status": "approved"}}]
 
+    async def create_plan(self, host_id, request):
+        self.actions.append((host_id, request))
+        return "plan"
+
+    async def apply(self, plan_id):
+        self.actions.append(("apply", plan_id))
+        return "apply"
+
+    async def job(self, job_id):
+        return {"id": job_id, "hostname": "web-1", "os_id": "rocky", "os_version": "9",
+                "type": f"patch.{job_id}", "state": "SUCCEEDED", "requested_by": "kim",
+                "params": {"mode": "all", "packages": [], "exclude": ["kernel*"], "repos": []},
+                "message": "완료", "failure_code": None,
+                "created_at": "2026-12-31T00:00:00Z",
+                "result": {"change_count": 1, "reboot_required": True, "warnings": ["[경고]"]},
+                "events": [{"state": "PENDING", "message": "", "received_at": "2026-12-31T00:00:00Z"}],
+                "changes": [{"action": "upgrade", "name": "bash", "arch": "x86_64",
+                             "old_evr": "5-1", "new_evr": "5-2", "repo": "base"}]}
+
+    async def jobs(self, host_id=None):
+        return [await self.job("plan"), await self.job("apply")]
+
+    async def job_log(self, job_id):
+        return "[1/2] bash"
+
     async def close(self):
         pass
 
@@ -59,7 +85,7 @@ def run(scenario):
 async def settle(pilot):
     await pilot.pause()
     await pilot.app.workers.wait_for_complete(
-        [w for w in pilot.app.workers if w.name != "action_host"])
+        [w for w in pilot.app.workers if w.name not in ("action_host", "action_plan", "action_apply")])
     await pilot.pause()
 
 
@@ -103,4 +129,40 @@ def test_refresh_failure_is_visible():
         await settle(pilot)
         assert "갱신 실패" in str(app.screen.query_one("#summary", Static).render())
         assert app.screen.query_one(DataTable).row_count == 2
+    run(scenario)
+
+
+def test_plan_then_apply():
+    async def scenario(app, client, pilot):
+        await pilot.press("p")
+        await pilot.pause()
+        app.screen.query_one("#exclude", Input).value = "kernel*, java*"
+        await pilot.click("#yes")
+        await settle(pilot)
+        assert client.actions == [("1", {
+            "mode": "all", "packages": [], "exclude": ["kernel*", "java*"], "repos": []})]
+        assert isinstance(app.screen, JobScreen) and app.screen.query_one(DataTable).row_count == 1
+        await pilot.press("u")
+        await pilot.pause()
+        await pilot.click("#yes")
+        await settle(pilot)
+        assert client.actions[-1] == ("apply", "plan") and app.screen.job_id == "apply"
+        await pilot.press("u")
+        await pilot.pause()
+        assert isinstance(app.screen, JobScreen)  # 설치 작업은 다시 설치할 수 없다
+        await pilot.press("o")
+        await settle(pilot)
+        assert isinstance(app.screen, LogScreen)
+        assert "[1/2] bash" in str(app.screen.query_one("#log", Static).render())
+    run(scenario)
+
+
+def test_job_history():
+    async def scenario(app, client, pilot):
+        await pilot.press("j")
+        await settle(pilot)
+        assert isinstance(app.screen, JobsScreen) and app.screen.query_one(DataTable).row_count == 2
+        await pilot.press("enter")
+        await settle(pilot)
+        assert isinstance(app.screen, JobScreen)
     run(scenario)

@@ -30,6 +30,12 @@ agent:
   # 이 시간 동안 연락이 없으면 offline으로 표시한다.
   offline_after_seconds: 120
 
+jobs:
+  # 이 시간 안에 시작하지 못한 작업은 실행하지 않는다. 꺼져 있던 서버가 뒤늦게 패치되는 일을 막는다.
+  expire_minutes: 60
+  # 작업 중인 서버와 이 시간 동안 연락이 끊기면 결과를 알 수 없음(UNKNOWN)으로 표시한다.
+  unknown_after_seconds: 900
+
 tui:
   # 기본값은 이 서버의 server.port다. 다른 PC에서 TUI를 실행할 때만 지정한다.
   # server_url: http://10.0.0.10:11111

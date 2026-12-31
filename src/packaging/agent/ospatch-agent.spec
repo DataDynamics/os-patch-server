@@ -25,6 +25,7 @@ install -d %{buildroot}/usr/lib/ospatch-agent/ospatch_agent
 install -d %{buildroot}/usr/lib/ospatch-agent/bin
 install -d %{buildroot}/usr/bin %{buildroot}/usr/lib/systemd/system
 install -d -m 0755 %{buildroot}/etc/ospatch
+install -d -m 0700 %{buildroot}/var/lib/ospatch
 install -m 0644 %{srcroot}/ospatch_agent/*.py %{buildroot}/usr/lib/ospatch-agent/ospatch_agent/
 install -m 0644 %{srcroot}/packaging/agent/__main__.py %{buildroot}/usr/lib/ospatch-agent/
 install -m 0644 %{srcroot}/packaging/agent/ospatch-agent.service %{buildroot}/usr/lib/systemd/system/
@@ -59,3 +60,4 @@ fi
 /usr/bin/ospatch-agent
 /usr/lib/systemd/system/ospatch-agent.service
 %dir /etc/ospatch
+%dir %attr(0700,root,root) /var/lib/ospatch

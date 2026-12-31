@@ -27,6 +27,8 @@ class AdminClient:
                 detail = response.json()["detail"]
             except (ValueError, KeyError, TypeError):
                 detail = response.text[:200]
+            if isinstance(detail, list):
+                detail = ", ".join(str(item.get("msg", item)) for item in detail)
             raise ApiError(f"{response.status_code}: {detail}")
         return response.json() if response.content else None
 
@@ -41,6 +43,24 @@ class AdminClient:
 
     async def action(self, host_id: str, action: str) -> None:
         await self._call("POST", f"/admin/v1/hosts/{host_id}/{action}")
+
+    async def create_plan(self, host_id: str, request: dict) -> str:
+        return (await self._call("POST", f"/admin/v1/hosts/{host_id}/plans", json=request))["id"]
+
+    async def apply(self, plan_id: str) -> str:
+        return (await self._call("POST", f"/admin/v1/jobs/{plan_id}/apply"))["id"]
+
+    async def cancel(self, job_id: str) -> None:
+        await self._call("POST", f"/admin/v1/jobs/{job_id}/cancel")
+
+    async def jobs(self, host_id: str | None = None) -> list[dict]:
+        return await self._call("GET", "/admin/v1/jobs", params={"host_id": host_id} if host_id else {})
+
+    async def job(self, job_id: str) -> dict:
+        return await self._call("GET", f"/admin/v1/jobs/{job_id}")
+
+    async def job_log(self, job_id: str) -> str:
+        return (await self._call("GET", f"/admin/v1/jobs/{job_id}/log"))["log"]
 
     async def audit(self) -> list[dict]:
         return await self._call("GET", "/admin/v1/audit")

@@ -1,5 +1,6 @@
 import argparse
 import configparser
+import fcntl
 import logging
 import os
 import random
@@ -8,13 +9,14 @@ import sys
 import time
 from urllib.parse import urlsplit
 
-from . import __version__, inventory
+from . import __version__, inventory, jobs, runner
 from .transport import ApiError, Client
 
 CONFIG_DIR = "/etc/ospatch"
 CONFIG_FILE = os.path.join(CONFIG_DIR, "agent.conf")
 TOKEN_FILE = os.path.join(CONFIG_DIR, "token")
 MAX_BACKOFF = 300
+LOCK_FILE = "/var/lib/ospatch/agent.lock"
 
 log = logging.getLogger("ospatch-agent")
 
@@ -65,7 +67,16 @@ def load():
 
 def run():
     client = load()
+    os.makedirs(os.path.dirname(LOCK_FILE), mode=0o700, exist_ok=True)
+    lock = open(LOCK_FILE, "w")  # 프로세스가 끝날 때까지 열어 둔다.
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        raise RuntimeError("Agent가 이미 실행 중입니다")
     machine_id = inventory.machine_id()
+    jobs.cleanup()
+    reporter = jobs.Reporter(load())
+    reporter.start()
     last_inventory = None
     last_status = None
     http_timeout = 90
@@ -75,11 +86,15 @@ def run():
         try:
             state = client.call(
                 "POST", "/agent/v1/poll",
-                {"machine_id": machine_id, "agent_version": __version__}, http_timeout)
+                {"machine_id": machine_id, "agent_version": __version__,
+                 "active_jobs": jobs.unfinished()}, http_timeout)
             http_timeout = state["poll_timeout_seconds"] + 30
             if state["status"] != last_status:
                 last_status = state["status"]
                 log.info("서버 상태: %s", last_status)
+            if state.get("job"):
+                jobs.accept(state["job"])
+                reporter.wake.set()
             due = (last_inventory is None
                    or time.monotonic() - last_inventory >= state["inventory_interval_seconds"])
             if last_status == "approved" and (due or state["collect_inventory"]):
@@ -105,13 +120,19 @@ def main():
     enroll_parser = commands.add_parser("enroll", help="Patch Server에 등록")
     enroll_parser.add_argument("--server", required=True, help="예: http://10.0.0.10:11111")
     commands.add_parser("run", help="서비스 실행 (systemd가 사용)")
+    job_parser = commands.add_parser("run-job", help="작업 하나를 실행 (Agent가 사용)")
+    job_parser.add_argument("job_id")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s", stream=sys.stderr)
     if os.geteuid() != 0:
         print("root 권한이 필요합니다. sudo로 실행하십시오.", file=sys.stderr)
         return 1
     try:
-        return enroll(args.server) if args.command == "enroll" else run()
+        if args.command == "enroll":
+            return enroll(args.server)
+        if args.command == "run-job":
+            return runner.run_job(args.job_id)
+        return run()
     except (ApiError, OSError, RuntimeError) as exc:
         print("오류: {}".format(exc), file=sys.stderr)
         return 1
