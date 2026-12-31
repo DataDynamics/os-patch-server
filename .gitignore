@@ -1,0 +1,8 @@
+/var/
+/package/wheels/*
+/package/rpms/*
+/package/agent/*
+!/package/*/.gitkeep
+__pycache__/
+*.pyc
+.pytest_cache/

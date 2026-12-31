@@ -1,0 +1,295 @@
+from datetime import datetime
+
+from rich.text import Text
+from textual import on, work
+from textual.app import App, ComposeResult
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical
+from textual.screen import ModalScreen, Screen
+from textual.widgets import Button, DataTable, Footer, Header, Input, Static
+
+from .client import AdminClient, ApiError
+
+STATUS = {
+    "pending": ("승인 대기", "yellow"), "approved": ("승인", "green"), "retired": ("폐기", "dim"),
+}
+ACTIONS = {
+    "approve": "승인", "inventory": "인벤토리 수집 요청",
+    "reset-token": "토큰 초기화(재등록 필요)", "retire": "폐기",
+}
+
+
+def local_time(value: str | None) -> str:
+    return datetime.fromisoformat(value).astimezone().strftime("%m-%d %H:%M:%S") if value else "-"
+
+
+def os_text(host: dict) -> Text:
+    text = Text(f"{host['os_id']} {host['os_version']}")
+    if host["os_id"] == "centos" and host["os_version"].split(".")[0] in ("7", "8"):
+        text.append(" 지원 종료", "red")
+    return text
+
+
+def reboot_text(host: dict) -> Text:
+    return {
+        True: Text("필요", "yellow"), False: Text("불필요"), None: Text("알 수 없음", "dim"),
+    }[host["reboot_required"]]
+
+
+def fill(table: DataTable, rows: list[tuple[str, list]]) -> None:
+    """선택한 행과 스크롤 위치를 유지하면서 내용을 바꾼다."""
+    selected = None
+    if table.row_count:
+        selected = table.coordinate_to_cell_key(table.cursor_coordinate).row_key.value
+    scroll_y = table.scroll_y
+    table.clear()
+    for key, cells in rows:
+        table.add_row(*cells, key=key)
+    keys = [key for key, _ in rows]
+    if selected in keys:
+        table.move_cursor(row=keys.index(selected), scroll=False)
+        table.scroll_to(y=scroll_y, animate=False)
+
+
+class ConfirmScreen(ModalScreen[bool]):
+    BINDINGS = [Binding("escape", "dismiss(False)", "취소")]
+
+    def __init__(self, message: str) -> None:
+        super().__init__()
+        self.message = message
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="dialog"):
+            yield Static(self.message, markup=False)
+            with Horizontal():
+                yield Button("취소", id="no")
+                yield Button("실행", id="yes", variant="error")
+
+    @on(Button.Pressed)
+    def pressed(self, event: Button.Pressed) -> None:
+        self.dismiss(event.button.id == "yes")
+
+
+class ActionScreen(Screen):
+    """서버 작업 키를 목록과 상세 화면에서 함께 사용한다."""
+
+    BINDINGS = [
+        Binding("a", "host('approve')", "승인"),
+        Binding("i", "host('inventory')", "인벤토리 수집"),
+        Binding("t", "host('reset-token')", "토큰 초기화"),
+        Binding("x", "host('retire')", "폐기"),
+        Binding("r", "reload", "새로고침"),
+        Binding("slash", "search", "검색"),
+    ]
+
+    def current_host(self) -> dict | None:
+        raise NotImplementedError
+
+    def action_reload(self) -> None:
+        raise NotImplementedError
+
+    def action_search(self) -> None:
+        self.query_one(Input).focus()
+
+    @on(Input.Submitted)
+    def search_done(self) -> None:
+        self.query_one(DataTable).focus()
+
+    @work
+    async def action_host(self, action: str) -> None:
+        host = self.current_host()
+        if host is None:
+            return
+        label = ACTIONS[action]
+        if action != "inventory" and not await self.app.push_screen_wait(
+            ConfirmScreen(f"{host['hostname']} ({host['ip_address'] or '-'})\n\n{label} 하시겠습니까?")
+        ):
+            return
+        try:
+            await self.app.client.action(host["id"], action)
+        except ApiError as exc:
+            self.notify(str(exc), severity="error", markup=False)
+            return
+        self.notify(f"{host['hostname']}: {label} 완료", markup=False)
+        self.action_reload()
+
+
+class HostsScreen(ActionScreen):
+    BINDINGS = [Binding("l", "audit", "감사 로그"), Binding("q", "app.quit", "종료")]
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.hosts: dict[str, dict] = {}
+
+    def compose(self) -> ComposeResult:
+        yield Header(show_clock=True)
+        yield Static(id="summary", markup=False)
+        yield Input(placeholder="/ 검색: 호스트명, IP, OS", id="search")
+        yield DataTable(cursor_type="row", zebra_stripes=True)
+        yield Footer()
+
+    def on_mount(self) -> None:
+        table = self.query_one(DataTable)
+        table.add_columns("연결", "상태", "호스트명", "IP", "OS", "패키지", "재부팅", "마지막 연락")
+        table.focus()
+        self.load()
+        self.set_interval(self.app.refresh_seconds, self.load)
+
+    def current_host(self) -> dict | None:
+        table = self.query_one(DataTable)
+        if not table.row_count:
+            return None
+        return self.hosts.get(table.coordinate_to_cell_key(table.cursor_coordinate).row_key.value)
+
+    def action_reload(self) -> None:
+        self.load()
+
+    @on(Input.Changed)
+    def search_changed(self) -> None:
+        self.load()
+
+    @work(exclusive=True)
+    async def load(self) -> None:
+        summary = self.query_one("#summary", Static)
+        try:
+            hosts = await self.app.client.hosts(self.query_one(Input).value.strip())
+        except ApiError as exc:
+            # 오래된 목록을 최신 상태로 오해하지 않도록 오류를 계속 표시한다.
+            summary.update(Text(f"갱신 실패, 아래 목록은 이전 정보입니다. {exc}", "bold red"))
+            return
+        self.hosts = {host["id"]: host for host in hosts}
+        active = [host for host in hosts if host["status"] != "retired"]
+        online = sum(host["online"] for host in active)
+        summary.update(
+            f"서버 {len(active)}  |  온라인 {online}  |  오프라인 {len(active) - online}  |  "
+            f"승인 대기 {sum(host['status'] == 'pending' for host in active)}  |  "
+            f"재부팅 필요 {sum(host['reboot_required'] is True for host in active)}"
+        )
+        fill(self.query_one(DataTable), [
+            (host["id"], [
+                Text("● 온라인", "green") if host["online"] else Text("○ 오프라인", "red"),
+                Text(*STATUS[host["status"]]), Text(host["hostname"]),
+                Text(host["ip_address"] or "-"), os_text(host), str(host["package_count"]),
+                reboot_text(host), local_time(host["last_seen_at"]),
+            ]) for host in hosts
+        ])
+
+    @on(DataTable.RowSelected)
+    def open_host(self) -> None:
+        if host := self.current_host():
+            self.app.push_screen(HostScreen(host))
+
+    def action_audit(self) -> None:
+        self.app.push_screen(AuditScreen())
+
+
+class HostScreen(ActionScreen):
+    BINDINGS = [Binding("escape", "app.pop_screen", "뒤로")]
+
+    def __init__(self, host: dict) -> None:
+        super().__init__()
+        self.host = host
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        yield Static(id="info", markup=False)
+        yield Input(placeholder="/ 패키지 검색", id="search")
+        yield DataTable(cursor_type="row", zebra_stripes=True)
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.sub_title = self.host["hostname"]
+        table = self.query_one(DataTable)
+        table.add_columns("패키지", "버전", "아키텍처")
+        table.focus()
+        self.load()
+
+    def current_host(self) -> dict:
+        return self.host
+
+    def action_reload(self) -> None:
+        self.load()
+
+    @on(Input.Changed)
+    def search_changed(self) -> None:
+        self.load()
+
+    @work(exclusive=True)
+    async def load(self) -> None:
+        info = self.query_one("#info", Static)
+        try:
+            self.host = host = await self.app.client.host(self.host["id"])
+            packages = await self.app.client.packages(host["id"], self.query_one(Input).value.strip())
+        except ApiError as exc:
+            info.update(Text(f"조회 실패: {exc}", "bold red"))
+            return
+        repos = ", ".join(repo["id"] for repo in host["repos"] if repo["enabled"]) or "-"
+        info.update(Text.assemble(
+            f"호스트명  {host['hostname']} ({host['ip_address'] or '-'})   ",
+            "상태  ", STATUS[host["status"]], "\n",
+            "OS        ", os_text(host), f"   {host['arch']}   커널 {host['kernel'] or '-'}\n",
+            "재부팅    ", reboot_text(host), f"   근거: {host['reboot_reason'] or '-'}\n",
+            f"Agent     {host['agent_version']}   마지막 연락 {local_time(host['last_seen_at'])}   "
+            f"인벤토리 {local_time(host['inventory_at'])}\n",
+            f"활성 repo {repos}",
+        ))
+        fill(self.query_one(DataTable), [
+            (str(index), [
+                Text(p["name"]),
+                Text((f"{p['epoch']}:" if p["epoch"] else "") + f"{p['version']}-{p['release']}"),
+                Text(p["arch"]),
+            ]) for index, p in enumerate(packages)
+        ])
+
+
+class AuditScreen(Screen):
+    BINDINGS = [Binding("escape", "app.pop_screen", "뒤로"), Binding("r", "load", "새로고침")]
+
+    def compose(self) -> ComposeResult:
+        yield Header()
+        yield DataTable(cursor_type="row", zebra_stripes=True)
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self.sub_title = "감사 로그 (최근 200건)"
+        self.query_one(DataTable).add_columns("시각", "작업자", "작업", "호스트명", "결과 상태", "접속 IP")
+        self.action_load()
+
+    @work(exclusive=True)
+    async def action_load(self) -> None:
+        try:
+            logs = await self.app.client.audit()
+        except ApiError as exc:
+            self.notify(str(exc), severity="error", markup=False)
+            return
+        fill(self.query_one(DataTable), [
+            (str(item["id"]), [
+                local_time(item["created_at"]), Text(item["actor"]), Text(item["action"]),
+                Text(item["detail"].get("hostname", "-")), Text(item["detail"].get("status", "-")),
+                Text(item["source_ip"] or "-"),
+            ]) for item in logs
+        ])
+
+
+class PatchApp(App):
+    TITLE = "OS Patch Server"
+    ENABLE_COMMAND_PALETTE = False
+    CSS = """
+    #summary, #info { height: auto; padding: 0 1; background: $panel; }
+    DataTable { height: 1fr; }
+    ConfirmScreen { align: center middle; }
+    #dialog { width: 60; height: auto; padding: 1 2; border: thick $warning; background: $surface; }
+    #dialog Horizontal { height: auto; margin-top: 1; align-horizontal: right; }
+    #dialog Button { margin-left: 2; }
+    """
+
+    def __init__(self, client: AdminClient, refresh_seconds: int) -> None:
+        super().__init__()
+        self.client = client
+        self.refresh_seconds = refresh_seconds
+
+    def on_mount(self) -> None:
+        self.push_screen(HostsScreen())
+
+    async def on_unmount(self) -> None:
+        await self.client.close()

@@ -1,0 +1,9 @@
+alembic
+fastapi
+httpx
+psycopg[binary]
+pydantic>=2
+pyyaml
+sqlalchemy>=2
+textual
+uvicorn

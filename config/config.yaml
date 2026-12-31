@@ -1,0 +1,33 @@
+# OS Patch Server 설정. 상대 경로는 프로젝트 루트 기준이다.
+# 비밀번호와 토큰은 이 파일에 쓰지 않고 별도 파일로 관리한다.
+
+server:
+  host: 0.0.0.0
+  port: 8080
+  log_level: info            # debug, info, warning, error
+
+database:
+  host: 127.0.0.1
+  port: 5432
+  name: ospatch
+  user: ospatch
+  password_file: var/secrets/db.password
+
+admin:
+  # TUI가 사용하는 관리자 토큰. bin/install.sh가 생성한다.
+  token_file: var/secrets/admin.token
+
+enrollment:
+  # 이 대역의 서버는 관리자 승인 없이 등록된다. 예: ["10.10.0.0/16"]
+  auto_approve_cidrs: []
+
+agent:
+  # Agent는 이 값을 서버에서 받아 적용한다.
+  poll_timeout_seconds: 25
+  inventory_interval_seconds: 21600
+  # 이 시간 동안 연락이 없으면 offline으로 표시한다.
+  offline_after_seconds: 120
+
+tui:
+  server_url: http://127.0.0.1:8080
+  refresh_seconds: 10

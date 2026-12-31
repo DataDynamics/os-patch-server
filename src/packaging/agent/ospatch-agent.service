@@ -1,0 +1,14 @@
+[Unit]
+Description=OS Patch Agent
+Wants=network-online.target
+After=network-online.target
+ConditionPathExists=/etc/ospatch/token
+
+[Service]
+ExecStart=/usr/bin/ospatch-agent run
+Environment=LANG=C.UTF-8 PYTHONIOENCODING=utf-8
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

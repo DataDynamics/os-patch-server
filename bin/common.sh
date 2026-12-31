@@ -1,0 +1,28 @@
+# shellcheck shell=bash
+# 다른 스크립트가 source로 불러오는 공통 설정.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+VENV="$ROOT/var/venv"
+PYTHON="$VENV/bin/python"
+PID_FILE="$ROOT/var/run/server.pid"
+LOG_FILE="$ROOT/var/log/server.log"
+export OSPATCH_CONFIG="${OSPATCH_CONFIG:-$ROOT/config/config.yaml}"
+export PYTHONPATH="$ROOT/src"
+export PYTHONUTF8=1
+
+die() { echo "오류: $*" >&2; exit 1; }
+
+require_install() {
+    [[ -x "$PYTHON" ]] || die "설치되지 않았습니다. bin/install.sh를 먼저 실행하십시오."
+}
+
+# 실행 중인 서버의 PID를 출력한다. PID가 다른 프로세스에 재사용된 경우는 제외한다.
+server_pid() {
+    local pid
+    [[ -s "$PID_FILE" ]] || return 1
+    pid="$(<"$PID_FILE")"
+    [[ "$pid" =~ ^[0-9]+$ && -r "/proc/$pid/cmdline" ]] || return 1
+    [[ "$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null)" == "$PYTHON -m ospatch_server serve "* ]] || return 1
+    echo "$pid"
+}
