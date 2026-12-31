@@ -19,6 +19,18 @@ require_install() {
     [[ -x "$PYTHON" ]] || die "설치되지 않았습니다. bin/server-install.sh를 먼저 실행하십시오."
 }
 
+# root로 실행해도 DB와 RPM은 Server를 실행하는 사용자의 소유로 만든다.
+run_as_owner() {
+    local owner
+    owner="$(stat -c %U "$ROOT/var")"
+    if [[ $EUID -eq 0 && "$owner" != root ]]; then
+        # 감사 로그에는 실제로 실행한 계정을 남긴다.
+        SUDO_USER="${SUDO_USER:-root}" runuser -u "$owner" -- "$@"
+    else
+        "$@"
+    fi
+}
+
 # 실행 중인 서버의 PID를 출력한다. PID가 다른 프로세스에 재사용된 경우는 제외한다.
 server_pid() {
     local pid

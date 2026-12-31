@@ -38,6 +38,8 @@ class AdminConfig(Section):
     allowed_cidrs: list[IPv4Network | IPv6Network] = [
         IPv4Network("127.0.0.1/32"), IPv6Network("::1/128")
     ]
+    session_hours: int = Field(12, ge=1, le=168)
+    allow_self_approval: bool = False
 
 
 class EnrollmentConfig(Section):
@@ -82,6 +84,12 @@ class Config(Section):
 
 
 def load_config(path: str | Path | None = None) -> Config:
-    config_path = Path(path or os.environ.get("OSPATCH_CONFIG") or DEFAULT_CONFIG)
-    data = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
-    return Config.model_validate(data)
+    return parse_config((Path(path) if path else config_file()).read_text(encoding="utf-8"))
+
+
+def config_file() -> Path:
+    return Path(os.environ.get("OSPATCH_CONFIG") or DEFAULT_CONFIG)
+
+
+def parse_config(text: str) -> Config:
+    return Config.model_validate(yaml.safe_load(text) or {})

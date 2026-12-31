@@ -25,10 +25,4 @@ for arg in "$@"; do
     args+=("$arg")
 done
 
-# ISO 때문에 root로 실행해도 DB와 RPM은 Server를 실행하는 사용자의 소유로 만든다.
-run=()
-owner="$(stat -c %U "$ROOT/var")"
-if [[ $EUID -eq 0 && "$owner" != root ]]; then
-    run=(runuser -u "$owner" --)
-fi
-"${run[@]}" "$PYTHON" -m ospatch_server repo "${args[@]}"
+run_as_owner "$PYTHON" -m ospatch_server repo "${args[@]}"

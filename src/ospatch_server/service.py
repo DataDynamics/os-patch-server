@@ -178,8 +178,13 @@ def list_packages(db: Connection, host_id: str, query: str = "") -> list[dict]:
     )]
 
 
-def list_audit(db: Connection, limit: int) -> list[dict]:
-    rows = db.execute("SELECT * FROM audit_logs ORDER BY id DESC LIMIT ?", (limit,))
+def list_audit(db: Connection, limit: int, query: str = "", before: int | None = None) -> list[dict]:
+    """최근 것부터 돌려준다. before를 주면 그 번호보다 오래된 것만 찾는다."""
+    rows = db.execute(
+        "SELECT * FROM audit_logs WHERE (:before IS NULL OR id < :before)"
+        " AND instr(lower(actor || ' ' || action || ' ' || target || ' ' || detail || ' ' ||"
+        " coalesce(source_ip, '')), lower(:query)) ORDER BY id DESC LIMIT :limit",
+        {"before": before, "query": query, "limit": limit})
     return [{**dict(row), "detail": json.loads(row["detail"])} for row in rows]
 
 

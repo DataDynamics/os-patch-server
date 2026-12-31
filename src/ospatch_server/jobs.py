@@ -121,11 +121,29 @@ def create_apply(db: Connection, plan_id: str, actor: str, ip: str | None,
     return job_id, plan["host_id"]
 
 
+def requester(db: Connection, job_id: str) -> str:
+    return _get(db, job_id)["requested_by"]
+
+
 def withdraw(db: Connection, job_id: str, message: str) -> None:
     """아직 전달하지 않은 작업을 취소한다."""
     if _get(db, job_id)["state"] != "PENDING":
         raise ServiceError(409, "이미 서버에 전달한 작업입니다")
     _finish(db, job_id, "CANCELLED", None, message)
+
+
+def settle_restored(db: Connection, job_id: str) -> None:
+    """DB를 복구할 때 끝나지 않은 작업을 정리한다. 어떤 작업도 다시 전달되지 않게 한다."""
+    if _get(db, job_id)["state"] == "PENDING":
+        _finish(db, job_id, "CANCELLED", None, "DB를 복구하면서 취소했습니다")
+    elif db.execute("SELECT 1 FROM job_events WHERE job_id = ? AND agent_seq IS NOT NULL",
+                    (job_id,)).fetchone():
+        # 이미 시작한 작업은 Server와 관계없이 계속되므로 나중에 올 결과를 받을 수 있게 둔다.
+        db.execute("UPDATE jobs SET state = 'UNKNOWN' WHERE id = ?", (job_id,))
+        _event(db, job_id, "UNKNOWN", "DB를 복구해 결과를 확인하지 못했습니다")
+    else:
+        _finish(db, job_id, "FAILED", "SERVER_RESTORED",
+                "DB를 복구해 결과를 알 수 없습니다. 대상 서버의 /var/lib/ospatch/jobs/를 확인하십시오")
 
 
 def cancel(db: Connection, job_id: str, actor: str, ip: str | None) -> None:
@@ -162,7 +180,8 @@ def dispatch(db: Connection, host_id: str, active_jobs: list[str], first: bool) 
     if reported:
         if first:
             _finish(db, job["id"], "FAILED", "AGENT_LOST_JOB",
-                    "Agent에 작업 기록이 없습니다. 재설치되었을 수 있으니 서버 상태를 확인하십시오")
+                    "Agent에 진행 중인 기록이 없습니다. Agent를 재설치했거나 Server의 DB를 복구한"
+                    " 경우이니 서버 상태를 확인하십시오")
         return None
     if timestamp() > job["expires_at"]:
         _finish(db, job["id"], "EXPIRED", None, "시작 기한이 지났습니다")

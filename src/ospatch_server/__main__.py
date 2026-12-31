@@ -1,15 +1,16 @@
 import argparse
+import csv
 import getpass
 import json
 import os
 import sqlite3
 import sys
 import urllib.request
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from . import db
-from .config import PROJECT_ROOT, load_config
+from . import backups, db
+from .config import PROJECT_ROOT, config_file, load_config, parse_config
 from .logs import log_config
 from .service import ServiceError
 
@@ -25,12 +26,126 @@ def health(url: str) -> int:
         return 1
 
 
+def os_user() -> str:
+    return os.environ.get("SUDO_USER") or getpass.getuser()
+
+
+def read_password() -> str:
+    from . import users
+
+    if not sys.stdin.isatty():
+        password = sys.stdin.readline().rstrip("\n")
+    else:
+        password = getpass.getpass("새 비밀번호: ")
+        if password != getpass.getpass("한 번 더 입력: "):
+            raise ServiceError(422, "두 비밀번호가 다릅니다")
+    users.check_password_rule(password)
+    return password
+
+
+def user_command(args: argparse.Namespace, db_path: Path) -> int:
+    from . import users
+
+    database = db.Database(db_path)
+    actor = f"os:{os_user()}"
+    try:
+        if args.action == "list":
+            with database.read() as connection:
+                rows = users.list_users(connection)
+            for row in rows:
+                state = "사용 중지" if row["disabled_at"] else "사용"
+                print(f"{row['username']:<20} {state:<6} {','.join(row['roles'])}")
+            if not rows:
+                print("계정이 없습니다. 로그인 없이 관리자 기능을 쓸 수 있는 상태입니다")
+            return 0
+        name = args.name
+        if args.action == "add":
+            roles = users.parse_roles(args.roles)
+            # 비밀번호를 묻기 전에 이름부터 확인한다.
+            with database.read() as connection:
+                users.check_new(connection, name)
+                first = not users.enabled(connection)
+            password_hash = users.hash_password(read_password())
+            with database.write() as connection:
+                users.add(connection, name, password_hash, roles, actor)
+            if first:
+                print("첫 계정입니다. 이제부터 관리자 기능을 쓰려면 로그인해야 합니다")
+        elif args.action == "roles":
+            with database.write() as connection:
+                users.set_roles(connection, name, users.parse_roles(args.roles), actor)
+        elif args.action == "password":
+            password_hash = users.hash_password(read_password())
+            with database.write() as connection:
+                users.set_password(connection, name, password_hash, actor, None)
+        else:
+            with database.write() as connection:
+                users.set_disabled(connection, name, args.action == "disable", actor)
+        print(f"완료: {name}")
+        return 0
+    except ServiceError as exc:
+        print(f"오류: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        database.close()
+
+
+def audit_command(args: argparse.Namespace, db_path: Path) -> int:
+    """감사 로그를 오래된 순서로 CSV로 출력한다. 날짜는 이 서버의 시간대를 따른다."""
+    from .service import timestamp
+
+    since = timestamp(args.since.astimezone(UTC)) if args.since else ""
+    until = timestamp((args.until + timedelta(days=1)).astimezone(UTC)) if args.until else "9"
+
+    def cell(value) -> str:
+        # 호스트명처럼 외부에서 온 값이 엑셀에서 수식으로 실행되지 않게 한다.
+        text = "" if value is None else str(value)
+        return "'" + text if text.startswith(("=", "+", "-", "@", "\t", "\r")) and text != "-" else text
+
+    database = db.Database(db_path)
+    try:
+        writer = csv.writer(sys.stdout)
+        writer.writerow(["번호", "시각", "작업자", "작업", "대상", "이름", "결과", "접속 IP"])
+        with database.read() as connection:
+            for row in connection.execute(
+                    "SELECT * FROM audit_logs WHERE created_at >= ? AND created_at < ? ORDER BY id",
+                    (since, until)):
+                detail = json.loads(row["detail"])
+                writer.writerow([cell(value) for value in (
+                    row["id"],
+                    datetime.fromisoformat(row["created_at"]).astimezone().isoformat(timespec="seconds"),
+                    row["actor"], row["action"], row["target"], detail.get("hostname"),
+                    detail.get("status"), row["source_ip"])])
+        return 0
+    finally:
+        database.close()
+
+
+def restore_command(args: argparse.Namespace, config) -> int:
+    source = args.file.resolve()
+    if args.with_config:
+        config = parse_config(backups.config_text(source))
+    summary = backups.restore(
+        source, config.resolve(config.database.path), config.resolve(config.repo.path),
+        PROJECT_ROOT / "var" / "backup", f"os:{os_user()}",
+        config_file() if args.with_config else None)
+    print(f"복구했습니다: {source.name}")
+    print(f"- 끝나지 않았던 작업 {summary['jobs']}건을 정리하고, 실행 중이던 일괄 배포 "
+          f"{summary['campaigns']}건을 일시 중단했습니다")
+    if summary["saved"]:
+        print(f"- 이전 파일을 보관했습니다: {summary['saved']}")
+    if summary["missing_snapshots"]:
+        print("- repo/에 RPM이 없는 스냅샷이 있습니다. repo/를 되돌리거나 다시 반입하십시오: "
+              + ", ".join(summary["missing_snapshots"]))
+    print("- 백업 이후에 폐기한 서버와 사용 중지한 계정은 이전 상태로 돌아왔을 수 있으니 확인하십시오")
+    return 0
+
+
 def repo_command(args: argparse.Namespace, config, db_path: Path) -> int:
     from . import snapshots
     from .repository import Repository, RepositoryError, find_repos
 
     database = db.Database(db_path)
-    actor = os.environ.get("SUDO_USER") or getpass.getuser()
+    actor = os_user()
     try:
         if args.action == "list":
             with database.read() as connection:
@@ -65,11 +180,42 @@ def repo_command(args: argparse.Namespace, config, db_path: Path) -> int:
         database.close()
 
 
+def positive(text: str) -> int:
+    value = int(text)
+    if value < 1:
+        raise ValueError
+    return value
+
+
+def day(text: str) -> datetime:
+    return datetime.strptime(text, "%Y-%m-%d")
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(prog="ospatch_server")
     commands = parser.add_subparsers(dest="command", required=True)
-    for name in ("serve", "migrate", "backup", "health", "check-config"):
+    for name in ("serve", "migrate", "health", "check-config"):
         commands.add_parser(name)
+    backup = commands.add_parser("backup", prog="server-backup.sh")
+    backup.add_argument("--dir", type=Path, default=PROJECT_ROOT / "var" / "backup",
+                        help="저장할 디렉터리 (기본값: var/backup)")
+    backup.add_argument("--keep", type=positive, metavar="N", help="최근 N개만 남기고 오래된 백업을 삭제")
+    restore = commands.add_parser("restore", prog="server-restore.sh")
+    restore.add_argument("file", type=Path, help="server-backup.sh로 만든 파일")
+    restore.add_argument("--with-config", action="store_true", help="config.yaml도 백업한 내용으로 바꾼다")
+    audit = commands.add_parser("audit", prog="server-audit.sh")
+    audit.add_argument("--since", type=day, metavar="YYYY-MM-DD", help="이 날짜부터")
+    audit.add_argument("--until", type=day, metavar="YYYY-MM-DD", help="이 날짜까지(포함)")
+    accounts = commands.add_parser("user", prog="server-user.sh").add_subparsers(
+        dest="action", required=True)
+    accounts.add_parser("list", help="계정 목록")
+    roles_help = "쉼표로 구분: viewer(조회), operator(작업 생성), approver(승인과 실행), admin(서버 관리)"
+    for name, text in (("add", "계정 추가"), ("roles", "역할 변경"), ("password", "비밀번호 재설정"),
+                       ("disable", "사용 중지"), ("enable", "다시 사용")):
+        action = accounts.add_parser(name, help=text)
+        action.add_argument("name", help="계정 이름")
+        if name in ("add", "roles"):
+            action.add_argument("--roles", required=True, help=roles_help)
     actions = commands.add_parser("repo", prog="server-repo.sh").add_subparsers(
         dest="action", required=True)
     importer = actions.add_parser("import", help="미러 디렉터리, ISO, RPM 파일을 반입")
@@ -99,11 +245,14 @@ def main() -> int:
             db.migrate(db_path)
             return 0
         if command == "backup":
-            target = PROJECT_ROOT / "var" / "backup" / f"ospatch-{datetime.now():%Y%m%d-%H%M%S}.db"
-            db.backup(db_path, target)
-            print(target)
+            print(backups.create(db_path, config_file(), args.dir.resolve(), args.keep))
             return 0
-
+        if command == "restore":
+            return restore_command(args, config)
+        if command == "user":
+            return user_command(args, db_path)
+        if command == "audit":
+            return audit_command(args, db_path)
         if command == "repo":
             return repo_command(args, config, db_path)
 
@@ -115,7 +264,7 @@ def main() -> int:
             PROJECT_ROOT / "log", config.server.log_level, config.log.max_size_mb, config.log.backup_count
         )
         app = create_app(config, db.Database(db_path))
-    except (OSError, ValueError, sqlite3.Error, db.DatabaseError) as exc:
+    except (OSError, ValueError, sqlite3.Error, db.DatabaseError, backups.BackupError) as exc:
         print(f"오류: {exc}", file=sys.stderr)
         return 2
     server = uvicorn.Server(uvicorn.Config(

@@ -142,6 +142,10 @@ def _canaries(members: list[dict]) -> list[dict]:
             and m["state"] != "EXCLUDED"]
 
 
+def requester(db: Connection, campaign_id: str) -> str:
+    return _get(db, campaign_id)["requested_by"]
+
+
 def act(db: Connection, campaign_id: str, action: str, actor: str, ip: str | None) -> None:
     campaign = _get(db, campaign_id)
     if action == "approve":

@@ -102,6 +102,26 @@ class PackageOut(BaseModel):
     arch: str
 
 
+class LoginRequest(BaseModel):
+    username: str = Field(max_length=100)
+    password: str = Field(max_length=200)
+
+
+class LoginResponse(BaseModel):
+    token: str
+
+
+class PasswordRequest(BaseModel):
+    current: str = Field(max_length=200)
+    new: str = Field(max_length=200)
+
+
+class SessionOut(BaseModel):
+    username: str
+    roles: list[str]
+    login: bool
+
+
 class AuditOut(BaseModel):
     id: int
     created_at: datetime
