@@ -11,13 +11,15 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from . import __version__, campaigns, jobs, schemas, service, snapshots
+from . import __version__, campaigns, jobs, reports, schemas, service, snapshots
 from .config import Config
 from .db import Database
 from .notifier import Notifier
 from .presence import Presence
 
 HOUSEKEEPING_SECONDS = 30
+REPORT_SECONDS = 3
+REPORT_RETRY_SECONDS = 60
 log = logging.getLogger("ospatch")
 
 bearer = HTTPBearer()
@@ -63,15 +65,28 @@ def create_app(config: Config, database: Database) -> FastAPI:
             await asyncio.sleep(HOUSEKEEPING_SECONDS)
             await run_in_threadpool(housekeeping)
 
+    async def report_loop() -> None:
+        directory = config.resolve(config.report.path)
+        while True:
+            await asyncio.sleep(REPORT_SECONDS)
+            try:
+                failed = await run_in_threadpool(reports.write_pending, database, directory)
+            except sqlite3.Error:
+                log.exception("리포트 대기열을 읽지 못했습니다")
+                failed = True
+            if failed:
+                await asyncio.sleep(REPORT_RETRY_SECONDS)
+
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         notifier.bind(asyncio.get_running_loop())
-        task = asyncio.create_task(housekeeping_loop())
+        tasks = [asyncio.create_task(loop()) for loop in (housekeeping_loop, report_loop)]
         try:
             yield
         finally:
-            task.cancel()
-            await asyncio.gather(task, return_exceptions=True)
+            for task in tasks:
+                task.cancel()
+            await asyncio.gather(*tasks, return_exceptions=True)
             housekeeping()
             database.close()
 
@@ -220,7 +235,7 @@ def create_app(config: Config, database: Database) -> FastAPI:
     @app.get("/admin/v1/jobs/{job_id}", dependencies=admin)
     def job_detail(job_id: uuid.UUID) -> schemas.JobDetail:
         with database.read() as db:
-            return jobs.job_detail(db, str(job_id))
+            return {**jobs.job_detail(db, str(job_id)), "reports": reports.files(db, str(job_id))}
 
     @app.get("/admin/v1/jobs/{job_id}/log", dependencies=admin)
     def job_log(job_id: uuid.UUID) -> schemas.JobLog:
@@ -283,7 +298,8 @@ def create_app(config: Config, database: Database) -> FastAPI:
     @app.get("/admin/v1/campaigns/{campaign_id}", dependencies=admin)
     def campaign_detail(campaign_id: uuid.UUID) -> schemas.CampaignDetail:
         with database.read() as db:
-            return campaigns.detail(db, str(campaign_id))
+            return {**campaigns.detail(db, str(campaign_id)),
+                    "reports": reports.files(db, str(campaign_id))}
 
     @app.get("/admin/v1/campaigns/{campaign_id}/packages", dependencies=admin)
     def campaign_packages(campaign_id: uuid.UUID) -> list[schemas.CampaignPackage]:

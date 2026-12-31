@@ -126,6 +126,8 @@ class PlanRequest(BaseModel):
     # 둘 다 비어 있으면 서버에서 활성화된 repo를 모두 사용한다.
     repos: list[RepoId] = Field([], max_length=100)
     snapshots: list[RepoId] = Field([], max_length=20)
+    # RPM을 내려받아 설치 시험까지 한다. 설치하지는 않는다.
+    test: bool = False
 
     @model_validator(mode="after")
     def check_packages(self):
@@ -186,6 +188,7 @@ class CampaignHost(BaseModel):
 
 class CampaignDetail(CampaignOut):
     hosts: list[CampaignHost]
+    reports: list[str]
 
 
 class CampaignPackage(BaseModel):
@@ -226,6 +229,7 @@ class ResultIn(BaseModel):
     changes: list[ChangeItem] = Field([], max_length=20000)
     plan_sha256: str | None = Field(None, max_length=64)
     download_bytes: int | None = None
+    tested: bool | None = None
     transaction_id: str | None = Field(None, max_length=50)
     reboot_required: bool | None = None
     reboot_reason: str | None = Field(None, max_length=500)
@@ -271,6 +275,7 @@ class EventOut(BaseModel):
 
 class JobDetail(JobOut):
     events: list[EventOut]
+    reports: list[str]
     changes: list[ChangeItem]
 
 

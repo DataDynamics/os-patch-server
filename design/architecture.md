@@ -458,6 +458,8 @@ stateDiagram-v2
 - 시각 오차
 - 서버에 등록된 사전 스크립트 결과
 
+**정밀 점검:** 미리 보기 조건에 `test`를 주면 RPM을 내려받아 rpm의 시험 트랜잭션까지 실행한다. dnf는 `tsflags=test`, yum은 `_doTestTransaction`을 사용하므로 RPM DB와 파일은 바뀌지 않고 scriptlet도 실행되지 않는다. 실패하면 `TEST_FAILED`나 `DOWNLOAD_FAILED`로 끝나 설치 대상에서 빠진다. 설치 작업에는 이 조건을 적용하지 않는다.
+
 ### 10.4 재부팅과 검증
 
 - 재부팅 작업은 RPM 트랜잭션 잠금을 얻은 뒤 현재 `boot_id`, 기본 커널, 이미 실패한 서비스를 `reboot.json`에 기록하고 재부팅한다. 다른 RPM 작업이 진행 중이면 재부팅하지 않는다.
@@ -476,7 +478,11 @@ stateDiagram-v2
 - 재개는 관리자가 직접 한다. 재개할 때까지의 실패는 확인한 것으로 표시해 다시 세지 않는다.
 - 서버 그룹과 클러스터별 동시 작업 수 제한은 **(미구현)**이다. 클러스터는 별도 일괄 작업으로 나누고 동시 실행 수를 1로 한다.
 
-### 10.6 롤백
+### 10.6 리포트
+
+배포나 작업의 상태가 바뀌는 순간 DB 트리거가 `report_queue`에 등록하고, Server가 대기열을 읽어 HTML 파일을 만든 뒤 지운다. 어떤 경로로 끝나든 빠지지 않고, 파일 쓰기에 실패하거나 Server를 다시 시작해도 이어진다. 같은 작업은 파일 이름이 같아 늦게 도착한 결과로 갱신할 수 있다. Agent가 보낸 값은 모두 HTML 이스케이프한다.
+
+### 10.7 롤백
 
 자동 롤백은 기본 제공하지 않는다.
 
@@ -515,6 +521,7 @@ erDiagram
 | `job_logs` | job_id, seq, stream, 저장 위치, sha256 |
 | `external_changes` | host_id, detected_at, 변경 전후 패키지 |
 | `advisories`, `advisory_packages` | 권고 ID, CVE, 심각도, 수정 버전 |
+| `report_queue`, `reports` | 만들 리포트의 대기열, 만든 파일 이름 |
 | `audit_logs` | actor, action, target, before, after, source_ip, created_at |
 
 ### 11.1 이력 보존 규칙 (R5)
@@ -605,6 +612,7 @@ os-patch-server/
 │   └── tests/
 ├── db/                     # SQLite DB 파일. Git 제외
 ├── repo/                   # 반입한 RPM과 스냅샷. Git 제외
+├── report/                 # 작업이 끝날 때마다 만드는 HTML 리포트. Git 제외
 ├── log/                    # server.log, console.log. Git 제외
 └── var/                    # 실행 중 생성(백업, PID, 가상환경), Git 제외
 ```

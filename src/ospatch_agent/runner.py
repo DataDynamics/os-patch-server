@@ -218,10 +218,12 @@ class Job:
 
     def _run_helper(self, before, units_before, log):
         apply = self.spec["type"] == "patch.apply"
+        # 설치 작업에도 점검 조건이 그대로 들어 있으므로 작업 종류로 구분한다.
+        test = not apply and bool(self.spec["params"].get("test"))
         sources = [dict(source, url=self.spec["server"] + source["path"])
                    for source in self.spec["params"].get("sources", [])]
         clean_cache([source["id"] for source in sources])
-        request = dict(self.spec["params"], sources=sources)
+        request = dict(self.spec["params"], sources=sources, test=test)
         process = subprocess.Popen(
             helper_command(), stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=log,
             universal_newlines=True, cwd="/", env=dict(os.environ, LC_ALL="C.UTF-8"
@@ -230,7 +232,7 @@ class Job:
                                                        else "en_US.UTF-8"))
         done = None
         plan = None
-        installing = False
+        stage = None
         try:
             process.stdin.write(json.dumps(request) + "\n")
             process.stdin.flush()
@@ -238,20 +240,24 @@ class Job:
                 message = json.loads(line)
                 if message["type"] == "error":
                     code = message["code"]
-                    if installing and code == "PKG_MANAGER_ERROR":
-                        code = "TRANSACTION_FAILED"
+                    if code == "PKG_MANAGER_ERROR":
+                        code = {"INSTALLING": "TRANSACTION_FAILED", "TESTING": "TEST_FAILED"}.get(stage, code)
                     raise JobError(code, message["message"].strip())
                 if message["type"] == "plan":
                     plan = self._read_plan(message, before)
+                    test = test and bool(plan["install"] or plan["remove"])
                     if apply:
                         self._check_plan(plan)
                         backup_rpmdb(self.path("rpmdb"))
-                    process.stdin.write("go\n" if apply else "stop\n")
+                    elif test:
+                        self._check_space(plan)
+                    process.stdin.write("go\n" if apply else "test\n" if test else "stop\n")
                     process.stdin.flush()
                 elif message["type"] == "stage":
-                    texts = {"DOWNLOADING": "RPM 다운로드", "INSTALLING": "RPM 설치"}
-                    installing = message["state"] == "INSTALLING"
-                    self.event(message["state"], texts[message["state"]])
+                    stage = message["state"]
+                    texts = {"DOWNLOADING": "RPM 다운로드", "INSTALLING": "RPM 설치",
+                             "TESTING": "설치 시험(파일 충돌, 의존성, 디스크 공간). 설치하지 않음"}
+                    self.event("VERIFYING" if stage == "TESTING" else stage, texts[stage])
                 elif message["type"] == "done":
                     done = message
         finally:
@@ -260,13 +266,14 @@ class Job:
             except OSError:
                 pass
             process.wait()
-        if plan is None or (apply and done is None):
+        if plan is None or ((apply or test) and done is None):
             raise JobError("HELPER_CRASHED",
                            "패키지 관리자가 비정상 종료했습니다(종료 코드 {})".format(process.returncode))
         if not apply:
             count = len(plan["changes"])
+            message = "변경될 패키지 {}개".format(count) if count else "변경할 패키지가 없습니다"
             return dict(success=True, code=None, changes=plan["changes"],
-                        message="변경될 패키지 {}개".format(count) if count else "변경할 패키지가 없습니다",
+                        message=message + (", 설치 시험 통과" if test else ""), tested=test,
                         plan_sha256=plan["sha256"], download_bytes=plan["bytes"])
         return self._verify(before, units_before, plan, done)
 
@@ -288,6 +295,10 @@ class Job:
             raise JobError("PLAN_CHANGED",
                            "미리 보기 이후 서버나 repo가 바뀌어 설치 내용이 달라졌습니다. "
                            "미리 보기를 다시 실행해 확인하십시오")
+        self._check_space(plan)
+
+    @staticmethod
+    def _check_space(plan):
         space = os.statvfs("/var/cache")
         # 내려받은 RPM과 비슷한 크기의 여유를 더 확보한다. 설치 공간은 rpm이 따로 검사한다.
         if space.f_bavail * space.f_frsize < plan["bytes"] * 2:

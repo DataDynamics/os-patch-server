@@ -5,7 +5,7 @@ import pytest
 
 pytest.importorskip("textual")
 pytest.importorskip("httpx")
-from textual.widgets import DataTable, Input, SelectionList, Static  # noqa: E402
+from textual.widgets import Checkbox, DataTable, Input, SelectionList, Static  # noqa: E402
 
 from ospatch_tui.app import AuditScreen, HostScreen, PatchApp  # noqa: E402
 from ospatch_tui.campaigns import CampaignPackagesScreen, CampaignScreen, CampaignsScreen  # noqa: E402
@@ -67,7 +67,7 @@ class FakeClient:
         return {"id": job_id, "hostname": "web-1", "os_id": "rocky", "os_version": "9",
                 "type": f"patch.{job_id}", "state": "SUCCEEDED", "requested_by": "kim",
                 "params": {"mode": "all", "packages": [], "exclude": ["kernel*"], "repos": []},
-                "message": "완료", "failure_code": None, "campaign_id": None,
+                "message": "완료", "failure_code": None, "reports": ["r.html"], "campaign_id": None,
                 "created_at": "2026-12-31T00:00:00Z",
                 "result": {"change_count": 1, "reboot_required": True, "warnings": ["[경고]"]},
                 "events": [{"state": "PENDING", "message": "", "received_at": "2026-12-31T00:00:00Z"}],
@@ -93,7 +93,7 @@ class FakeClient:
                 "params": {"mode": "all", "packages": [], "exclude": [], "repos": []},
                 "parallel": 5, "max_failures": 0, "reboot": "never", "requested_by": "kim", "approved_by": None,
                 "created_at": "2026-12-31T00:00:00Z", "host_count": 2,
-                "counts": {"READY": 1, "PLAN_FAILED": 1},
+                "counts": {"READY": 1, "PLAN_FAILED": 1}, "reports": ["r.html"],
                 "hosts": [{"host_id": i, "hostname": f"web-{i}", "os_id": "rocky", "os_version": "9",
                            "canary": canary, "state": state, "change_count": 1,
                            "reboot_required": None, "job_id": "plan", "message": None}
@@ -194,11 +194,12 @@ def test_plan_then_apply():
         await pilot.pause()
         app.screen.query_one("#exclude", Input).value = "kernel*, java*"
         app.screen.query_one(SelectionList).select("rocky9-a")
+        app.screen.query_one("#test", Checkbox).value = True
         app.screen.query_one("#yes").press()
         await settle(pilot)
         assert client.actions == [("1", {
             "mode": "all", "packages": [], "exclude": ["kernel*", "java*"], "repos": [],
-            "snapshots": ["rocky9-a"]})]
+            "snapshots": ["rocky9-a"], "test": True})]
         assert isinstance(app.screen, JobScreen) and app.screen.query_one(DataTable).row_count == 1
         await pilot.press("u")
         await pilot.pause()
@@ -257,7 +258,7 @@ def test_campaign():
         assert client.actions == [("campaign", {
             "name": "정기", "host_ids": ["1", "2"], "canary_host_ids": ["1"], "parallel": 5,
             "max_failures": 0, "pause_after_canary": True, "reboot": "never",
-            "plan": {"mode": "all", "packages": [], "exclude": [], "repos": [], "snapshots": []}})]
+            "plan": {"mode": "all", "packages": [], "exclude": [], "repos": [], "snapshots": [], "test": False}})]
         assert isinstance(app.screen, CampaignScreen)
         await pilot.press("v")
         await settle(pilot)

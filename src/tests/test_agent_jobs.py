@@ -217,3 +217,47 @@ def test_unanswered_systemctl_is_not_an_interruption(directory, monkeypatch):
     assert jobs._unit_running(ID)
     answer(0, "ActiveState=inactive\n")
     assert not jobs._unit_running(ID)
+
+
+HELPER = """
+import json, sys
+request = json.loads(sys.stdin.readline())
+def send(**m): print(json.dumps(m), flush=True)
+send(type="plan", install=[["a", 0, "2", "1", "x86_64", "base", 10]] if %(change)s else [], remove=[])
+answer = sys.stdin.readline().strip()
+open(%(answer)r, "w").write(answer + " " + str(request["test"]))
+if answer in ("test", "go"):
+    send(type="stage", state="DOWNLOADING")
+    send(type="stage", state="TESTING" if answer == "test" else "INSTALLING")
+    if %(fail)s:
+        send(type="error", code="PKG_MANAGER_ERROR", message="file conflict")
+    else:
+        send(type="done", transaction_id="1", warnings=[])
+"""
+
+
+@pytest.mark.parametrize("kind, test, change, fail, answer, code", [
+    ("patch.plan", True, True, False, "test True", None),
+    ("patch.plan", True, True, True, "test True", "TEST_FAILED"),
+    ("patch.plan", True, False, False, "stop True", None),
+    ("patch.plan", False, True, False, "stop False", None),
+    ("patch.apply", True, True, True, "go False", "TRANSACTION_FAILED"),
+])
+def test_deep_check_never_installs(directory, monkeypatch, kind, test, change, fail, answer, code):
+    given = directory / "answer"
+    script = directory / "helper.py"
+    script.write_text(HELPER % {"change": change, "fail": fail, "answer": str(given)})
+    monkeypatch.setattr(runner, "helper_command", lambda: [runner.sys.executable, str(script)])
+    monkeypatch.setattr(runner, "package_set", lambda: {pkg("a", "1")})
+    monkeypatch.setattr(runner, "failed_units", set)
+    monkeypatch.setattr(runner, "clean_cache", lambda keep: None)
+    monkeypatch.setattr(runner, "backup_rpmdb", lambda target: None)
+    monkeypatch.setattr(runner.Job, "_check_space", staticmethod(lambda plan: None))
+    sha = changes.plan_hash({pkg("a", "2")}, set())
+    runner.write_json(str(directory / "spec.json"), {"id": ID, "type": kind, "server": "http://s", "params": {
+        "mode": "all", "packages": [], "exclude": [], "repos": [], "test": test, "plan_sha256": sha}})
+    runner.run_job(ID)
+    outcome = runner.read_json(str(directory / "result.json"))
+    assert given.read_text() == answer and outcome["code"] == code
+    if code is None:
+        assert ("설치 시험 통과" in outcome["message"]) is (test and change)

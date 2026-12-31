@@ -68,6 +68,9 @@ def prepare(base, request):
     base.pre_configure_plugins()
     base.read_all_repos()
     base.configure_plugins()
+    if request["test"]:
+        # 설치 시험까지만 하고 끝낸다. dnf는 이 표시가 있으면 아무것도 바꾸지 않는다.
+        conf.tsflags = list(conf.tsflags) + ["test"]
     if request["exclude"]:
         conf.exclude_pkgs(request["exclude"])
 
@@ -138,10 +141,16 @@ def main():
                  install=[nevra(p) + [p.reponame, p.downloadsize] for p in install],
                  remove=[nevra(p) for p in remove])
             # 실행기가 계획을 확인하고 계속하라고 답한 경우에만 설치한다.
-            if sys.stdin.readline().strip() != "go":
+            answer = sys.stdin.readline().strip()
+            if answer != ("test" if request["test"] else "go"):
                 return
             send(type="stage", state="DOWNLOADING")
             base.download_packages(install)
+            if request["test"]:
+                send(type="stage", state="TESTING")
+                base.do_transaction()
+                send(type="done")
+                return
             send(type="stage", state="INSTALLING")
             display = Display()
             tid = base.do_transaction(display)

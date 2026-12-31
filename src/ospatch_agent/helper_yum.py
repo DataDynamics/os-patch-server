@@ -129,7 +129,8 @@ def main():
         remove = [m.po for m in members if m.ts_state in ("e", "od", "ud")]
         send(type="plan", install=[nevra(p) + [p.repoid, int(p.size)] for p in install],
              remove=[nevra(p) for p in remove])
-        if sys.stdin.readline().strip() != "go":
+        answer = sys.stdin.readline().strip()
+        if answer != ("test" if request["test"] else "go"):
             return
         send(type="stage", state="DOWNLOADING")
         problems = base.downloadPkgs(install)
@@ -137,6 +138,12 @@ def main():
             raise Failure("DOWNLOAD_FAILED", u"\n".join(
                 u"%s: %s" % (text(p), u", ".join(text(e) for e in errors))
                 for p, errors in problems.items()))
+        if request["test"]:
+            send(type="stage", state="TESTING")
+            # processTransaction이 실제 설치 직전에 하는 시험과 같다.
+            base._doTestTransaction(None, display=Display())
+            send(type="done")
+            return
         send(type="stage", state="INSTALLING")
         display = Display()
         base.processTransaction(callback=yum.callbacks.ProcessTransBaseCallback(),

@@ -7,7 +7,8 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, VerticalScroll
 from textual.screen import ModalScreen, Screen
-from textual.widgets import Button, DataTable, Footer, Header, Input, RadioButton, RadioSet, SelectionList, Static
+from textual.widgets import (
+    Button, Checkbox, DataTable, Footer, Header, Input, RadioButton, RadioSet, SelectionList, Static)
 
 from .client import ApiError
 from .common import ConfirmScreen, fill, local_time
@@ -40,6 +41,8 @@ def describe(params: dict) -> str:
     exclude = ", ".join(params["exclude"]) or "없음"
     snapshots = params.get("snapshots", [])
     repos = ", ".join(snapshots + params["repos"]) or "서버에서 활성화된 전체"
+    if params.get("test"):
+        mode += " (정밀 점검)"
     return f"{mode}   제외: {exclude}   repo: {repos}"
 
 
@@ -52,7 +55,7 @@ class PlanScreen(ModalScreen[dict | None]):
         self.snapshots = snapshots
 
     def title_text(self) -> str:
-        return f"{self.host['hostname']} 패치 미리 보기 (설치하지 않고 변경 목록만 계산)"
+        return f"{self.host['hostname']} 패치 미리 보기 (설치하지 않음)"
 
     def compose_top(self) -> ComposeResult:
         yield from ()
@@ -79,6 +82,7 @@ class PlanScreen(ModalScreen[dict | None]):
             yield Input(placeholder="패키지 이름 (지정한 패키지를 선택한 경우)", id="packages")
             yield Input(placeholder="제외할 패키지, 예: kernel* java*", id="exclude")
             yield Input(placeholder="함께 사용할 서버의 repo ID (스냅샷도 없으면 활성화된 전체)", id="repos")
+            yield Checkbox("정밀 점검: RPM을 내려받아 설치 시험까지 함 (설치하지 않음)", id="test")
             yield from self.compose_bottom()
             with Horizontal():
                 yield Button("취소", id="no")
@@ -102,7 +106,8 @@ class PlanScreen(ModalScreen[dict | None]):
         selected = self.query_one("#snapshots", SelectionList).selected if self.snapshots else []
         return {"mode": mode, "packages": packages, "snapshots": list(selected),
                 "exclude": words(self.query_one("#exclude", Input).value),
-                "repos": words(self.query_one("#repos", Input).value)}
+                "repos": words(self.query_one("#repos", Input).value),
+                "test": self.query_one("#test", Checkbox).value}
 
 
 class SnapshotsScreen(Screen):
@@ -244,6 +249,8 @@ class JobScreen(Screen):
             needed = result["reboot_required"]
             lines.append(f"\n재부팅  {'필요' if needed else '불필요'}",
                          "bold yellow" if needed else "")
+        for name in job["reports"]:
+            lines.append(f"\n리포트  {name}")
         for warning in result.get("warnings", []):
             lines.append(f"\n주의  {warning}", "yellow")
         if job["type"] == "patch.plan" and job["state"] == "SUCCEEDED" and job["changes"] and not job["campaign_id"]:

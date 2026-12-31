@@ -19,6 +19,8 @@ MIN_AGENT_VERSION = (0, 2, 0)
 # 이전 Agent는 스냅샷 조건을 모르고 서버의 repo를 사용하므로 작업을 만들지 않는다.
 SNAPSHOT_AGENT_VERSION = (0, 3, 0)
 REBOOT_AGENT_VERSION = (0, 4, 0)
+# 이전 Agent는 정밀 점검 요청을 무시하고 목록만 계산한다.
+TEST_AGENT_VERSION = (0, 5, 0)
 
 
 def _event(db: Connection, job_id: str, state: str, message: str) -> None:
@@ -74,6 +76,8 @@ def _create(db: Connection, host_id: str, kind: str, params: dict, actor: str, i
     minimum = MIN_AGENT_VERSION
     if kind == REBOOT:
         minimum = REBOOT_AGENT_VERSION
+    elif kind == PLAN and params.get("test"):
+        minimum = TEST_AGENT_VERSION
     elif params.get("snapshots") or params["mode"] == "install":
         minimum = SNAPSHOT_AGENT_VERSION
     require_agent(host, minimum)

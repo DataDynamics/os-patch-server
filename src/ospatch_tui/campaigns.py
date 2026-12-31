@@ -180,6 +180,8 @@ class CampaignScreen(Screen):
             f"서버  {c['host_count']}대   ", counts_text(c["counts"]))
         if reboot:
             lines.append(f"\n아직 재부팅하지 않은 서버 {reboot}대", "bold yellow")
+        for name in c["reports"]:
+            lines.append(f"\n리포트  {name}")
         if c["state"] == "REVIEW":
             lines.append("\n아직 설치하지 않았습니다. v로 패키지 목록을 확인하고 u로 승인합니다.", "bold")
         info.update(lines)
