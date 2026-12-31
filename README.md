@@ -11,8 +11,8 @@
 |---|---|
 | `bin/` | 설치, 실행, 상태 확인 스크립트 |
 | `config/config.yaml` | Server와 TUI 설정 |
-| `src/` | 소스 코드, RPM spec, 테스트 |
-| `package/` | 폐쇄망 설치용 wheel, RPM |
+| `src/` | 소스 코드, systemd unit, 테스트 |
+| `package/` | 폐쇄망 설치용 wheel, Agent 설치 파일, OS 패키지 |
 | `design/` | 설계 문서 |
 | `db/` | SQLite DB 파일. Git 제외 |
 | `repo/` | 반입한 RPM(`config.yaml`의 `repo.path`). Git 제외 |
@@ -39,23 +39,29 @@ TUI에는 로그인이 없다. 관리자 기능은 Patch Server 자신에서 온
 | `server-repo.sh` | RPM 반입, 스냅샷 목록과 삭제 |
 | `server-backup.sh` | DB 백업. 실행 중에도 가능하며 `var/backup/`에 저장. `repo/`는 포함하지 않으므로 반입 원본을 따로 보관 |
 | `server-install.sh` | 폐쇄망 설치 |
-| `download-packages.sh`, `build-agent.sh` | 외부 PC에서 wheel 다운로드, Agent RPM 빌드 |
+| `download-packages.sh`, `build-agent.sh` | 외부 PC에서 wheel 다운로드, Agent 설치 파일(`tar.gz`) 생성 |
 
 ## Agent 설치
 
 ```bash
-sudo dnf install --nogpgcheck ./ospatch-agent-0.2.0-1.el9.noarch.rpm   # CentOS 7은 yum, el7
-sudo ospatch-agent enroll --server http://<Patch Server>:11111
-sudo /usr/lib/ospatch-agent/bin/agent-start.sh
+tar xzf ospatch-agent-0.3.1.tar.gz
+sudo bash ospatch-agent-0.3.1/bin/agent-install.sh --server http://<Patch Server>:11111
 ```
 
-Agent 스크립트는 RPM과 함께 대상 서버의 `/usr/lib/ospatch-agent/bin/`에 설치된다.
+`bin/build-agent.sh`로 만든 `package/agent/ospatch-agent-<버전>.tar.gz`를 대상 서버로 옮겨 실행한다. RPM을 쓰지 않으며 CentOS 7과 Rocky 8/9/10에 같은 파일을 쓴다. 설치, 등록, 시작과 재부팅 후 자동 시작 설정까지 한 번에 한다.
+
+- **CentOS 7:** OS 패키지 `python3`가 먼저 설치되어 있어야 한다(`package/README.md` 참고). Rocky는 OS에 포함된 Python을 쓴다.
+- **업데이트:** 새 파일을 풀고 `--server` 없이 같은 스크립트를 실행한다. 등록 정보는 유지된다. 패치 작업이 진행 중이면 업데이트하지 않는다.
+- **RPM으로 설치한 0.3.0 이하:** 같은 방법으로 업데이트하면 이전 RPM을 제거하고 전환한다.
+
+설치 후 스크립트는 대상 서버의 `/usr/lib/ospatch-agent/bin/`에 있다.
 
 | 스크립트 | 기능 |
 |---|---|
 | `agent-start.sh` | 시작. 재부팅 후 자동 시작도 함께 설정 |
 | `agent-stop.sh` | 중지. 재부팅하면 다시 시작되며, 계속 꺼 두려면 `--disable` 사용 |
 | `agent-restart.sh` | 재시작 |
+| `agent-uninstall.sh` | 제거. 등록 정보와 작업 기록까지 지우려면 `--purge` 사용 |
 | `agent-status.sh` | 버전, 등록 여부, 실행 상태. 종료 코드 0 실행 중, 3 중지 또는 미설치 |
 
 Agent 로그는 대상 서버에서 `journalctl -u ospatch-agent`로 확인한다.

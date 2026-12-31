@@ -126,7 +126,7 @@ Server의 Python 의존성은 wheel로 묶어 설치 번들에 포함한다. 설
 이 차이로 생기는 규칙은 다음과 같다.
 
 - Agent 코드는 Python 3.6에서 동작해야 한다. walrus 연산자, `dataclasses`, `subprocess`의 `capture_output`은 사용하지 않는다.
-- Agent는 EL 버전별 noarch RPM 4종으로 빌드한다. 인터프리터 경로와 의존성만 다르고 소스는 같다.
+- Agent는 모든 EL 버전에 공통인 `tar.gz` 하나로 배포한다. RPM으로 만들지 않으며, 설치 스크립트가 서버에 맞는 Python을 찾는다.
 - CentOS 7의 `python3`는 7.7 이후 repo에서 제공된다. 폐쇄망용 번들에 필요한 RPM을 포함하고, 7.6 이하에서의 설치 가능 여부는 별도로 시험한다.
 - HTTP 통신과 토큰 인증은 표준 라이브러리만으로 구현한다. `openssl` 명령에 의존하지 않는다.
 
@@ -153,14 +153,11 @@ Server의 Python 의존성은 wheel로 묶어 설치 번들에 포함한다. 설
 ### 6.1 설치와 등록
 
 ```bash
-# CentOS 7
-sudo yum install --nogpgcheck ./ospatch-agent-1.0.0-1.el7.noarch.rpm
-# Rocky 8 이상
-sudo dnf install --nogpgcheck ./ospatch-agent-1.0.0-1.el9.noarch.rpm
-
-sudo ospatch-agent enroll --server http://patch.example.internal:11111
-sudo /usr/lib/ospatch-agent/bin/agent-start.sh
+tar xzf ospatch-agent-<버전>.tar.gz
+sudo bash ospatch-agent-<버전>/bin/agent-install.sh --server http://patch.example.internal:11111
 ```
+
+설치 스크립트는 파일을 새 디렉터리에 모두 복사한 뒤 이름을 바꿔 교체한다. 패치 작업은 실행 중에 Agent 파일을 읽으므로, 진행 중인 작업이 있으면 교체하지 않는다. RPM DB에 등록되지 않으므로 Agent 자신은 서버 인벤토리에 나타나지 않는다.
 
 1. Agent가 호스트명, `machine-id`, OS 정보를 보내 등록을 요청한다.
 2. Server가 서버별 무작위 토큰을 발급하고, DB에는 토큰의 해시만 저장한다.
@@ -182,6 +179,8 @@ Agent는 **root 서비스로 실행**한다. dnf 실행을 허용한 sudoers 계
 
 | 경로 | 내용 |
 |---|---|
+| `/usr/lib/ospatch-agent/`, `/usr/bin/ospatch-agent` | 프로그램과 관리 스크립트 |
+| `/etc/systemd/system/ospatch-agent.service` | systemd unit |
 | `/etc/ospatch/agent.conf` | Server 주소, 로컬 정책 |
 | `/etc/ospatch/token` | 서버별 인증 토큰 (root 소유, 0600) |
 | `/etc/ospatch/hooks.d/` | 서버 관리자가 등록한 전후 스크립트 |
@@ -379,7 +378,7 @@ flowchart LR
 
 ### 9.5 폐쇄망 배포물
 
-Server 설치 번들에는 Server RPM, Python 3.12 RPM, Python wheel, EL 버전별 Agent RPM, CentOS 7용 `python3`와 의존 RPM, 설치 문서를 포함한다.
+Server 설치 번들에는 Server RPM, Python 3.12 RPM, Python wheel, Agent 설치 파일, CentOS 7용 `python3`와 의존 RPM, 설치 문서를 포함한다.
 
 ## 10. 패치 작업 흐름
 
@@ -589,7 +588,7 @@ DB는 `bin/server-backup.sh`로 실행 중에 백업한다. 파일을 직접 복
 
 ```
 os-patch-server/
-├── bin/                    # server-*.sh(Patch Server용), agent-*.sh(대상 서버용, RPM에 포함),
+├── bin/                    # server-*.sh(Patch Server용), agent-*.sh(대상 서버용, Agent 설치 파일에 포함),
 │                           # server-start.sh, server-stop.sh, server-status.sh, tui.sh, server-install.sh 등
 ├── config/config.yaml
 ├── design/architecture.md
@@ -597,12 +596,12 @@ os-patch-server/
 │   ├── requirements.txt
 │   ├── wheels/             # Python wheel
 │   ├── rpms/               # Python 등 OS 패키지
-│   └── agent/              # EL 버전별 Agent RPM
+│   └── agent/              # Agent 설치 파일(tar.gz)
 ├── src/
 │   ├── ospatch_server/     # API, 업무 규칙, DB 모델, migration
 │   ├── ospatch_tui/
 │   ├── ospatch_agent/      # Python 3.6 호환
-│   ├── packaging/agent/    # RPM spec, systemd unit
+│   ├── packaging/agent/    # systemd unit
 │   └── tests/
 ├── db/                     # SQLite DB 파일. Git 제외
 ├── repo/                   # 반입한 RPM과 스냅샷. Git 제외

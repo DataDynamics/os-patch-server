@@ -3,7 +3,7 @@
 | 디렉터리 | 내용 | 준비 방법 |
 |---|---|---|
 | `wheels/` | Server와 TUI용 Python wheel (x86_64, Python 3.12) | `bin/download-packages.sh` |
-| `agent/` | EL7~EL10용 Agent RPM | `bin/build-agent.sh` |
+| `agent/` | Agent 설치 파일(`tar.gz`). CentOS 7, Rocky 8/9/10 공용 | `bin/build-agent.sh` |
 | `rpms/` | OS 패키지 RPM | 아래 참고 |
 
 `requirements.in`은 직접 쓰는 의존성, `requirements.txt`는 버전을 고정한 전체 목록이다.
