@@ -38,8 +38,6 @@ class AdminConfig(Section):
     allowed_cidrs: list[IPv4Network | IPv6Network] = [
         IPv4Network("127.0.0.1/32"), IPv6Network("::1/128")
     ]
-    session_hours: int = Field(12, ge=1, le=168)
-    allow_self_approval: bool = False
 
 
 class EnrollmentConfig(Section):

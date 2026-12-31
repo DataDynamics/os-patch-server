@@ -30,65 +30,6 @@ def os_user() -> str:
     return os.environ.get("SUDO_USER") or getpass.getuser()
 
 
-def read_password() -> str:
-    from . import users
-
-    if not sys.stdin.isatty():
-        password = sys.stdin.readline().rstrip("\n")
-    else:
-        password = getpass.getpass("새 비밀번호: ")
-        if password != getpass.getpass("한 번 더 입력: "):
-            raise ServiceError(422, "두 비밀번호가 다릅니다")
-    users.check_password_rule(password)
-    return password
-
-
-def user_command(args: argparse.Namespace, db_path: Path) -> int:
-    from . import users
-
-    database = db.Database(db_path)
-    actor = f"os:{os_user()}"
-    try:
-        if args.action == "list":
-            with database.read() as connection:
-                rows = users.list_users(connection)
-            for row in rows:
-                state = "사용 중지" if row["disabled_at"] else "사용"
-                print(f"{row['username']:<20} {state:<6} {','.join(row['roles'])}")
-            if not rows:
-                print("계정이 없습니다. 로그인 없이 관리자 기능을 쓸 수 있는 상태입니다")
-            return 0
-        name = args.name
-        if args.action == "add":
-            roles = users.parse_roles(args.roles)
-            # 비밀번호를 묻기 전에 이름부터 확인한다.
-            with database.read() as connection:
-                users.check_new(connection, name)
-                first = not users.enabled(connection)
-            password_hash = users.hash_password(read_password())
-            with database.write() as connection:
-                users.add(connection, name, password_hash, roles, actor)
-            if first:
-                print("첫 계정입니다. 이제부터 관리자 기능을 쓰려면 로그인해야 합니다")
-        elif args.action == "roles":
-            with database.write() as connection:
-                users.set_roles(connection, name, users.parse_roles(args.roles), actor)
-        elif args.action == "password":
-            password_hash = users.hash_password(read_password())
-            with database.write() as connection:
-                users.set_password(connection, name, password_hash, actor, None)
-        else:
-            with database.write() as connection:
-                users.set_disabled(connection, name, args.action == "disable", actor)
-        print(f"완료: {name}")
-        return 0
-    except ServiceError as exc:
-        print(f"오류: {exc}", file=sys.stderr)
-        return 1
-    finally:
-        database.close()
-
-
 def audit_command(args: argparse.Namespace, db_path: Path) -> int:
     """감사 로그를 오래된 순서로 CSV로 출력한다. 날짜는 이 서버의 시간대를 따른다."""
     from .service import timestamp
@@ -126,7 +67,7 @@ def restore_command(args: argparse.Namespace, config) -> int:
         config = parse_config(backups.config_text(source))
     summary = backups.restore(
         source, config.resolve(config.database.path), config.resolve(config.repo.path),
-        PROJECT_ROOT / "var" / "backup", f"os:{os_user()}",
+        PROJECT_ROOT / "var" / "backup", os_user(),
         config_file() if args.with_config else None)
     print(f"복구했습니다: {source.name}")
     print(f"- 끝나지 않았던 작업 {summary['jobs']}건을 정리하고, 실행 중이던 일괄 배포 "
@@ -136,7 +77,7 @@ def restore_command(args: argparse.Namespace, config) -> int:
     if summary["missing_snapshots"]:
         print("- repo/에 RPM이 없는 스냅샷이 있습니다. repo/를 되돌리거나 다시 반입하십시오: "
               + ", ".join(summary["missing_snapshots"]))
-    print("- 백업 이후에 폐기한 서버와 사용 중지한 계정은 이전 상태로 돌아왔을 수 있으니 확인하십시오")
+    print("- 백업 이후에 폐기한 서버는 이전 상태로 돌아왔을 수 있으니 확인하십시오")
     return 0
 
 
@@ -206,16 +147,6 @@ def parse_args() -> argparse.Namespace:
     audit = commands.add_parser("audit", prog="server-audit.sh")
     audit.add_argument("--since", type=day, metavar="YYYY-MM-DD", help="이 날짜부터")
     audit.add_argument("--until", type=day, metavar="YYYY-MM-DD", help="이 날짜까지(포함)")
-    accounts = commands.add_parser("user", prog="server-user.sh").add_subparsers(
-        dest="action", required=True)
-    accounts.add_parser("list", help="계정 목록")
-    roles_help = "쉼표로 구분: viewer(조회), operator(작업 생성), approver(승인과 실행), admin(서버 관리)"
-    for name, text in (("add", "계정 추가"), ("roles", "역할 변경"), ("password", "비밀번호 재설정"),
-                       ("disable", "사용 중지"), ("enable", "다시 사용")):
-        action = accounts.add_parser(name, help=text)
-        action.add_argument("name", help="계정 이름")
-        if name in ("add", "roles"):
-            action.add_argument("--roles", required=True, help=roles_help)
     actions = commands.add_parser("repo", prog="server-repo.sh").add_subparsers(
         dest="action", required=True)
     importer = actions.add_parser("import", help="미러 디렉터리, ISO, RPM 파일을 반입")
@@ -249,8 +180,6 @@ def main() -> int:
             return 0
         if command == "restore":
             return restore_command(args, config)
-        if command == "user":
-            return user_command(args, db_path)
         if command == "audit":
             return audit_command(args, db_path)
         if command == "repo":

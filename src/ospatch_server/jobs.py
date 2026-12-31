@@ -121,10 +121,6 @@ def create_apply(db: Connection, plan_id: str, actor: str, ip: str | None,
     return job_id, plan["host_id"]
 
 
-def requester(db: Connection, job_id: str) -> str:
-    return _get(db, job_id)["requested_by"]
-
-
 def withdraw(db: Connection, job_id: str, message: str) -> None:
     """아직 전달하지 않은 작업을 취소한다."""
     if _get(db, job_id)["state"] != "PENDING":

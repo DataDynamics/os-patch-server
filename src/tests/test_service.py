@@ -199,3 +199,15 @@ def test_backup_while_writing(database, path, tmp_path):
         assert db.execute("SELECT count(*) FROM hosts").fetchone()[0] == 1
     copy.close()
     assert stat.S_IMODE(target.stat().st_mode) == 0o600
+
+
+def test_audit_search_and_paging(database):
+    with database.write() as db:
+        for number in range(3):
+            service.audit(db, "kim", "host.approve", str(number), "10.0.0.1", "web-1", "approved")
+        service.audit(db, "lee", "host.retire", "9", None, "db-1", "retired")
+        rows = service.list_audit(db, 2, "HOST.approve")
+        assert [row["target"] for row in rows] == ["2", "1"]
+        assert [row["target"] for row in service.list_audit(db, 2, "host.approve", rows[-1]["id"])] == ["0"]
+        assert [row["target"] for row in service.list_audit(db, 9, "db-1")] == ["9"]
+        assert service.list_audit(db, 9, "%") == []

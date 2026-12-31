@@ -5,19 +5,12 @@ from urllib.parse import quote
 import httpx
 
 
-LOGIN = "/admin/v1/login"
-
-
 class ApiError(Exception):
-    def __init__(self, message: str, status: int | None = None) -> None:
-        super().__init__(message)
-        self.status = status
+    pass
 
 
 class AdminClient:
     def __init__(self, base_url: str):
-        # 세션이 없거나 끝났을 때 로그인 화면을 띄우도록 App이 지정한다.
-        self.on_login_required = lambda: None
         actor = os.environ.get("SUDO_USER") or getpass.getuser()
         self._http = httpx.AsyncClient(
             base_url=base_url, timeout=15, trust_env=False,
@@ -25,7 +18,6 @@ class AdminClient:
         )
 
     async def _call(self, method: str, path: str, **kwargs):
-        used = self._http.headers.get("Authorization")
         try:
             response = await self._http.request(method, path, **kwargs)
         except httpx.HTTPError as exc:
@@ -37,29 +29,8 @@ class AdminClient:
                 detail = response.text[:200]
             if isinstance(detail, list):
                 detail = ", ".join(str(item.get("msg", item)) for item in detail)
-            # 다시 로그인하기 전에 보낸 요청이 늦게 거부된 경우는 무시한다.
-            if (response.status_code == 401 and path != LOGIN
-                    and used == self._http.headers.get("Authorization")):
-                self._http.headers.pop("Authorization", None)
-                self.on_login_required()
-            raise ApiError(f"{response.status_code}: {detail}", response.status_code)
+            raise ApiError(f"{response.status_code}: {detail}")
         return response.json() if response.content else None
-
-    async def login(self, username: str, password: str) -> None:
-        body = {"username": username, "password": password}
-        token = (await self._call("POST", LOGIN, json=body))["token"]
-        self._http.headers["Authorization"] = f"Bearer {token}"
-
-    async def logout(self) -> None:
-        if "Authorization" in self._http.headers:
-            await self._call("POST", "/admin/v1/logout")
-            self._http.headers.pop("Authorization", None)
-
-    async def session(self) -> dict:
-        return await self._call("GET", "/admin/v1/session")
-
-    async def change_password(self, current: str, new: str) -> None:
-        await self._call("POST", "/admin/v1/password", json={"current": current, "new": new})
 
     async def hosts(self, query: str = "") -> list[dict]:
         return await self._call("GET", "/admin/v1/hosts", params={"q": query})
@@ -121,8 +92,4 @@ class AdminClient:
         return await self._call("GET", "/admin/v1/audit", params=params)
 
     async def close(self) -> None:
-        try:
-            await self.logout()
-        except ApiError:
-            pass
         await self._http.aclose()

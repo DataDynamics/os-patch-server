@@ -5,7 +5,6 @@ from textual.binding import Binding
 from textual.screen import Screen
 from textual.widgets import DataTable, Footer, Header, Input, Static
 
-from .account import AccountScreen, LoginScreen
 from .campaigns import CampaignPlanScreen, CampaignScreen, CampaignsScreen
 from .client import AdminClient, ApiError
 from .common import ConfirmScreen, fill, local_time
@@ -122,7 +121,6 @@ class HostsScreen(ActionScreen):
         Binding("j", "jobs", "작업 이력"),
         Binding("s", "snapshots", "스냅샷"),
         Binding("l", "audit", "감사 로그"),
-        Binding("c", "account", "계정"),
         Binding("q", "app.quit", "종료"),
         # 키는 그대로 동작하지만 하단 안내가 넘치지 않도록 서버 상세 화면에서만 표시한다.
         Binding("e", "reboot", "재부팅", show=False),
@@ -252,15 +250,6 @@ class HostsScreen(ActionScreen):
 
     def action_audit(self) -> None:
         self.app.push_screen(AuditScreen())
-
-    @work
-    async def action_account(self) -> None:
-        try:
-            session = await self.app.client.session()
-        except ApiError as exc:
-            self.notify(str(exc), severity="error", markup=False)
-            return
-        self.app.push_screen(AccountScreen(session))
 
 
 class HostScreen(ActionScreen):
@@ -403,7 +392,7 @@ class PatchApp(App):
     CSS = """
     #summary, #info { height: auto; padding: 0 1; background: $panel; }
     DataTable { height: 1fr; }
-    ConfirmScreen, PlanScreen, CampaignPlanScreen, LoginScreen, AccountScreen { align: center middle; }
+    ConfirmScreen, PlanScreen, CampaignPlanScreen { align: center middle; }
     #dialog { width: 76; max-height: 100%; height: auto; padding: 1 2; border: thick $warning; background: $surface; }
     #dialog Horizontal { height: auto; margin-top: 1; align-horizontal: right; }
     #dialog Button { margin-left: 2; }
@@ -417,27 +406,7 @@ class PatchApp(App):
         self.refresh_seconds = refresh_seconds
 
     def on_mount(self) -> None:
-        self.client.on_login_required = self.require_login
         self.push_screen(HostsScreen())
-
-    def require_login(self) -> None:
-        """로그인 화면을 한 번만 띄운다. 보던 화면은 그대로 두고 로그인한 뒤 이어서 쓴다."""
-        if not any(isinstance(screen, LoginScreen) for screen in self.screen_stack):
-            self.title = self.TITLE
-            self.push_screen(LoginScreen(), self.logged_in)
-
-    @work
-    async def logged_in(self, _: None) -> None:
-        try:
-            self.title = f"{self.TITLE} ({(await self.client.session())['username']})"
-        except ApiError as exc:
-            self.notify(str(exc), severity="error", markup=False)
-            return
-        for screen in self.screen_stack:
-            for name in ("load", "action_load"):
-                if loader := getattr(screen, name, None):
-                    loader()
-                    break
 
     async def on_unmount(self) -> None:
         await self.client.close()

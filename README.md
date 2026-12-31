@@ -29,7 +29,7 @@ bin/server-start.sh
 bin/tui.sh
 ```
 
-관리자 기능은 Patch Server 자신에서 온 접속만 허용하므로, SSH로 접속해 실행한다. 다른 주소를 허용하려면 `config.yaml`의 `admin.allowed_cidrs`에 추가한다. 로그인은 [계정을 만들었을 때](#계정과-권한)만 필요하다.
+TUI에는 로그인이 없다. 관리자 기능은 Patch Server 자신에서 온 접속만 허용하므로, SSH로 접속해 실행한다. 다른 주소를 허용하려면 `config.yaml`의 `admin.allowed_cidrs`에 추가한다.
 
 | 스크립트 | 기능 |
 |---|---|
@@ -37,38 +37,10 @@ bin/tui.sh
 | `server-status.sh` | 상태 확인. 종료 코드 0 정상, 1 응답 이상, 3 중지 |
 | `tui.sh` | 관리 화면 |
 | `server-repo.sh` | RPM 반입, 스냅샷 목록과 삭제 |
-| `server-user.sh` | 계정 추가, 역할과 비밀번호 변경, 사용 중지 |
-| `server-audit.sh` | 감사 로그를 CSV로 출력 |
+| `server-audit.sh` | 감사 로그를 CSV로 출력. 예: `bin/server-audit.sh --since 2027-01-01 --until 2027-01-31 > audit.csv` |
 | `server-backup.sh`, `server-restore.sh` | DB와 설정의 백업, 복구 |
 | `server-install.sh` | 폐쇄망 설치 |
 | `download-packages.sh`, `build-agent.sh` | 외부 PC에서 wheel 다운로드, Agent 설치 파일(`tar.gz`) 생성 |
-
-## 계정과 권한
-
-계정을 만들지 않으면 Patch Server에 접속한 누구나 로그인 없이 모든 기능을 쓸 수 있다. **첫 계정을 만드는 순간부터 로그인이 필요하다.** 계정은 삭제할 수 없고 사용만 중지하며, 모두 중지해도 로그인 없는 상태로 돌아가지 않는다.
-
-```bash
-bin/server-user.sh add kim --roles operator,approver   # 비밀번호를 물어본다
-bin/server-user.sh roles kim --roles viewer
-bin/server-user.sh password kim                        # 잊어버린 비밀번호 재설정
-bin/server-user.sh disable kim
-bin/server-user.sh list
-```
-
-| 역할 | 할 수 있는 일 |
-|---|---|
-| `viewer` | 조회. 다른 역할에도 모두 포함된다 |
-| `operator` | 미리 보기, 일괄 배포 생성, 인벤토리 수집 |
-| `approver` | 일괄 배포 승인과 재개, 미리 보기한 내용의 설치 |
-| `admin` | 서버 등록 승인, 토큰 초기화, 폐기 |
-
-- 한 계정에 여러 역할을 줄 수 있다. 서버 한 대를 바로 재부팅하려면 `operator`와 `approver`가 모두 필요하다. 배포 중단과 작업 취소는 둘 중 하나면 된다.
-- 요청한 사람은 자기 요청을 승인할 수 없다. 혼자 운영한다면 `config.yaml`의 `admin.allow_self_approval`을 `true`로 바꾸고 Server를 다시 시작한다.
-- 역할 변경과 사용 중지는 바로 적용된다. 본인 비밀번호는 TUI에서 `c`로 바꾼다.
-- 5번 연속으로 틀리면 그 계정은 5분간 로그인할 수 없다. 로그인은 12시간 유지되며 Server를 다시 시작하면 풀린다.
-- 계정 관리와 RPM 반입은 Patch Server의 스크립트로만 하며, DB 파일에 쓸 수 있는 OS 계정이 필요하다. 이 OS 계정은 모든 권한을 가진 것과 같다.
-
-감사 로그는 TUI에서 `l`로 보고 `/`로 검색한다. CSV는 `bin/server-audit.sh --since 2027-01-01 --until 2027-01-31 > audit.csv`로 만든다.
 
 ## Agent 설치
 
@@ -220,4 +192,4 @@ bin/server-start.sh
 - 백업에는 DB와 `config.yaml`이 들어간다. RPM을 저장한 `repo/`는 크기가 커서 들어가지 않으므로 따로 보관한다. 복구할 때 RPM이 없는 스냅샷을 알려 준다.
 - `--with-config`를 붙이면 `config.yaml`도 백업한 내용으로 바꾼다. 이전 파일은 `var/backup/replaced-<시각>/`에 남는다.
 - 복구 직후 패치가 저절로 시작되지 않도록, 대기 중이던 작업은 취소하고 실행 중이던 일괄 배포는 일시 중단한다. 이미 시작했던 설치는 대상 서버에서 끝나는 대로 결과가 반영된다.
-- 백업 이후의 변경은 사라진다. 그사이 폐기한 서버나 사용 중지한 계정이 있으면 다시 처리한다.
+- 백업 이후의 변경은 사라진다. 그사이 폐기한 서버가 있으면 다시 처리한다.

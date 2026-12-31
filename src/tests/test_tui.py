@@ -7,8 +7,7 @@ pytest.importorskip("textual")
 pytest.importorskip("httpx")
 from textual.widgets import DataTable, Input, SelectionList, Static  # noqa: E402
 
-from ospatch_tui.account import AccountScreen, LoginScreen  # noqa: E402
-from ospatch_tui.app import AuditScreen, HostScreen, HostsScreen, PatchApp  # noqa: E402
+from ospatch_tui.app import AuditScreen, HostScreen, PatchApp  # noqa: E402
 from ospatch_tui.campaigns import CampaignPackagesScreen, CampaignScreen, CampaignsScreen  # noqa: E402
 from ospatch_tui.jobs import JobScreen, JobsScreen, LogScreen  # noqa: E402
 from ospatch_tui.client import ApiError  # noqa: E402
@@ -27,14 +26,10 @@ class FakeClient:
         self.data = [host(1), host(2, reboot_required=True)]
         self.actions, self.fail = [], False
         self.campaign_state = "REVIEW"
-        self.locked = False
 
     async def hosts(self, query=""):
         if self.fail:
             raise ApiError("연결 실패")
-        if self.locked:
-            self.on_login_required()
-            raise ApiError("401: 로그인이 필요합니다", 401)
         return [h for h in self.data if query in h["hostname"]]
 
     async def host(self, host_id):
@@ -45,20 +40,6 @@ class FakeClient:
 
     async def action(self, host_id, action):
         self.actions.append((host_id, action))
-
-    async def login(self, username, password):
-        if password != "good-password":
-            raise ApiError("401: 계정 또는 비밀번호가 맞지 않습니다", 401)
-        self.locked = False
-
-    async def logout(self):
-        self.locked = True
-
-    async def session(self):
-        return {"username": "kim", "roles": ["viewer", "operator"], "login": True}
-
-    async def change_password(self, current, new):
-        self.actions.append(("password", current, new))
 
     async def audit(self, query="", before=None):
         self.actions.append(("audit", query, before))
@@ -194,40 +175,6 @@ def test_search_detail_and_audit():
         await pilot.press("slash", "x")
         await settle(pilot)
         assert client.actions[-1] == ("audit", "x", None)
-    run(scenario)
-
-
-def test_login_password_change_and_logout():
-    async def scenario(app, client, pilot):
-        client.locked = True
-        client.data.append(host(3))
-        await pilot.press("r", "r")
-        await settle(pilot)
-        assert sum(isinstance(s, LoginScreen) for s in app.screen_stack) == 1
-        await pilot.press(*"kim", "enter", *"bad", "enter")
-        await settle(pilot)
-        assert isinstance(app.screen, LoginScreen)
-        await pilot.press(*"good-password", "enter")
-        await settle(pilot)
-        assert isinstance(app.screen, HostsScreen) and "kim" in app.title
-        assert app.screen.query_one(DataTable).row_count == 3  # 로그인하면 바로 갱신된다
-        await pilot.press("c")
-        await settle(pilot)
-        assert isinstance(app.screen, AccountScreen)
-        for name, value in (("#current", "good-password"), ("#new", "new-password"), ("#again", "typo")):
-            app.screen.query_one(name, Input).value = value
-        app.screen.query_one("#yes").press()
-        await settle(pilot)
-        assert client.actions == []
-        app.screen.query_one("#again", Input).value = "new-password"
-        app.screen.query_one("#yes").press()
-        await settle(pilot)
-        assert client.actions == [("password", "good-password", "new-password")]
-        await pilot.press("c")
-        await settle(pilot)
-        app.screen.query_one("#logout").press()
-        await settle(pilot)
-        assert client.locked and isinstance(app.screen, LoginScreen) and "kim" not in app.title
     run(scenario)
 
 

@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from . import __version__, campaigns, jobs, schemas, service, snapshots, users
+from . import __version__, campaigns, jobs, schemas, service, snapshots
 from .config import Config
 from .db import Database
 from .notifier import Notifier
@@ -22,8 +22,6 @@ log = logging.getLogger("ospatch")
 
 bearer = HTTPBearer()
 Credentials = Annotated[HTTPAuthorizationCredentials, Depends(bearer)]
-OptionalCredentials = Annotated[
-    HTTPAuthorizationCredentials | None, Depends(HTTPBearer(auto_error=False))]
 
 
 def client_ip(request: Request) -> str | None:
@@ -36,7 +34,6 @@ ClientIp = Annotated[str | None, Depends(client_ip)]
 def create_app(config: Config, database: Database) -> FastAPI:
     notifier = Notifier()
     presence = Presence()
-    sessions = users.Sessions(database, config.admin.session_hours)
 
     def advance_campaigns() -> None:
         """일괄 배포를 진행시킨다. 실패해도 다음 주기에 다시 하므로 호출한 요청은 성공으로 둔다."""
@@ -95,33 +92,6 @@ def create_app(config: Config, database: Database) -> FastAPI:
     def require_admin(ip: ClientIp) -> None:
         if not service.in_networks(config.admin.allowed_cidrs, ip):
             raise service.ServiceError(403, "관리자 기능이 허용되지 않은 주소입니다")
-
-    def current_user(
-        cred: OptionalCredentials, _: Annotated[None, Depends(require_admin)],
-        actor: Annotated[str, Header(alias="X-Ospatch-Actor", max_length=100)] = "admin",
-    ) -> users.User:
-        """모든 관리자 API가 거친다. 계정이 없으면 TUI가 알려 준 OS 계정명을 그대로 쓴다."""
-        with database.read() as db:
-            if not users.enabled(db):
-                return users.User(actor, tuple(users.ROLES), False)
-            return sessions.user(db, cred.credentials if cred else "")
-
-    CurrentUser = Annotated[users.User, Depends(current_user)]
-
-    def allow(*roles: str):
-        def check(user: CurrentUser) -> users.User:
-            user.require(*roles)
-            return user
-        return Annotated[users.User, Depends(check)]
-
-    Operator = allow(users.OPERATOR)
-    Approver = allow(users.APPROVER)
-    OperatorOrApprover = allow(users.OPERATOR, users.APPROVER)
-    Admin = allow(users.ADMIN)
-
-    def check_approval(user: users.User, requester: str) -> None:
-        if not config.admin.allow_self_approval:
-            users.forbid_self_approval(user, requester)
 
     @app.get("/healthz")
     def healthz():
@@ -206,31 +176,8 @@ def create_app(config: Config, database: Database) -> FastAPI:
 
     # 관리자 API
 
-    admin = [Depends(current_user)]
+    admin = [Depends(require_admin)]
     offline_after = config.agent.offline_after_seconds
-
-    @app.post("/admin/v1/login", dependencies=[Depends(require_admin)])
-    def login(req: schemas.LoginRequest, ip: ClientIp) -> schemas.LoginResponse:
-        token = sessions.login(req.username, req.password, ip)
-        log.info("로그인: %s, 접속 IP %s", req.username, ip)
-        return {"token": token}
-
-    @app.post("/admin/v1/logout", status_code=204)
-    def logout(user: CurrentUser, cred: OptionalCredentials) -> None:
-        if cred:
-            sessions.logout(cred.credentials)
-
-    @app.get("/admin/v1/session")
-    def session(user: CurrentUser) -> schemas.SessionOut:
-        return {"username": user.name, "roles": user.roles, "login": user.login}
-
-    @app.post("/admin/v1/password", status_code=204)
-    def change_password(
-        req: schemas.PasswordRequest, user: CurrentUser, cred: OptionalCredentials, ip: ClientIp
-    ) -> None:
-        if not user.login:
-            raise service.ServiceError(409, "로그인하지 않은 상태입니다")
-        sessions.change_password(user, cred.credentials, req.current, req.new, ip)
 
     @app.get("/admin/v1/hosts", dependencies=admin)
     def hosts(q: str = "") -> list[schemas.HostOut]:
@@ -250,6 +197,7 @@ def create_app(config: Config, database: Database) -> FastAPI:
         with database.read() as db:
             return service.list_packages(db, str(host_id), q)
 
+    Actor = Annotated[str, Header(alias="X-Ospatch-Actor", max_length=100)]
     expire = config.jobs.expire_minutes
 
     @app.get("/admin/v1/snapshots", dependencies=admin)
@@ -280,40 +228,37 @@ def create_app(config: Config, database: Database) -> FastAPI:
             return {"log": jobs.job_log(db, str(job_id))}
 
     # 아래의 /{action} 경로보다 먼저 등록해야 한다.
-    @app.post("/admin/v1/hosts/{host_id}/plans", status_code=201)
+    @app.post("/admin/v1/hosts/{host_id}/plans", dependencies=admin, status_code=201)
     def create_plan(
-        host_id: uuid.UUID, req: schemas.PlanRequest, ip: ClientIp, user: Operator
+        host_id: uuid.UUID, req: schemas.PlanRequest, ip: ClientIp, actor: Actor = "admin"
     ) -> schemas.JobCreated:
         with database.write() as db:
-            job_id = jobs.create_plan(db, str(host_id), req.model_dump(), user.name, ip, expire)
-        log.info("미리 보기 작업 생성: %s, 서버 %s, 작업자 %r", job_id, host_id, user.name)
+            job_id = jobs.create_plan(db, str(host_id), req.model_dump(), actor, ip, expire)
+        log.info("미리 보기 작업 생성: %s, 서버 %s, 작업자 %r", job_id, host_id, actor)
         notifier.notify(str(host_id))
         return {"id": job_id}
 
-    @app.post("/admin/v1/hosts/{host_id}/reboot", status_code=201)
-    def create_reboot(host_id: uuid.UUID, ip: ClientIp, user: Approver) -> schemas.JobCreated:
-        # 검토할 계획이 없는 작업이라 요청과 승인 권한을 모두 가진 사람만 할 수 있다.
-        user.require(users.OPERATOR)
+    @app.post("/admin/v1/hosts/{host_id}/reboot", dependencies=admin, status_code=201)
+    def create_reboot(host_id: uuid.UUID, ip: ClientIp, actor: Actor = "admin") -> schemas.JobCreated:
         with database.write() as db:
-            job_id = jobs.create_reboot(db, str(host_id), user.name, ip, expire)
-        log.info("재부팅 작업 생성: %s, 서버 %s, 작업자 %r", job_id, host_id, user.name)
+            job_id = jobs.create_reboot(db, str(host_id), actor, ip, expire)
+        log.info("재부팅 작업 생성: %s, 서버 %s, 작업자 %r", job_id, host_id, actor)
         notifier.notify(str(host_id))
         return {"id": job_id}
 
-    @app.post("/admin/v1/jobs/{job_id}/apply", status_code=201)
-    def create_apply(job_id: uuid.UUID, ip: ClientIp, user: Approver) -> schemas.JobCreated:
+    @app.post("/admin/v1/jobs/{job_id}/apply", dependencies=admin, status_code=201)
+    def create_apply(job_id: uuid.UUID, ip: ClientIp, actor: Actor = "admin") -> schemas.JobCreated:
         with database.write() as db:
-            check_approval(user, jobs.requester(db, str(job_id)))
-            apply_id, host_id = jobs.create_apply(db, str(job_id), user.name, ip, expire)
-        log.info("설치 작업 생성: %s, 서버 %s, 작업자 %r", apply_id, host_id, user.name)
+            apply_id, host_id = jobs.create_apply(db, str(job_id), actor, ip, expire)
+        log.info("설치 작업 생성: %s, 서버 %s, 작업자 %r", apply_id, host_id, actor)
         notifier.notify(host_id)
         return {"id": apply_id}
 
-    @app.post("/admin/v1/jobs/{job_id}/cancel", status_code=204)
-    def cancel_job(job_id: uuid.UUID, ip: ClientIp, user: OperatorOrApprover) -> None:
+    @app.post("/admin/v1/jobs/{job_id}/cancel", dependencies=admin, status_code=204)
+    def cancel_job(job_id: uuid.UUID, ip: ClientIp, actor: Actor = "admin") -> None:
         with database.write() as db:
-            jobs.cancel(db, str(job_id), user.name, ip)
-        log.info("작업 취소: %s, 작업자 %r", job_id, user.name)
+            jobs.cancel(db, str(job_id), actor, ip)
+        log.info("작업 취소: %s, 작업자 %r", job_id, actor)
         advance_campaigns()
 
     @app.get("/admin/v1/campaigns", dependencies=admin)
@@ -323,15 +268,15 @@ def create_app(config: Config, database: Database) -> FastAPI:
         with database.read() as db:
             return campaigns.list_campaigns(db, limit)
 
-    @app.post("/admin/v1/campaigns", status_code=201)
+    @app.post("/admin/v1/campaigns", dependencies=admin, status_code=201)
     def create_campaign(
-        req: schemas.CampaignRequest, ip: ClientIp, user: Operator
+        req: schemas.CampaignRequest, ip: ClientIp, actor: Actor = "admin"
     ) -> schemas.JobCreated:
         body = req.model_dump()
         for key in ("host_ids", "canary_host_ids"):
             body[key] = [str(host_id) for host_id in body[key]]
         with database.write() as db:
-            campaign_id = campaigns.create(db, body, user.name, ip)
+            campaign_id = campaigns.create(db, body, actor, ip)
         advance_campaigns()
         return {"id": campaign_id}
 
@@ -346,38 +291,33 @@ def create_app(config: Config, database: Database) -> FastAPI:
             return campaigns.packages(db, str(campaign_id))
 
     @app.post("/admin/v1/campaigns/{campaign_id}/hosts/{host_id}/exclude",
-              status_code=204)
+              dependencies=admin, status_code=204)
     def exclude_host(
-        campaign_id: uuid.UUID, host_id: uuid.UUID, ip: ClientIp, user: OperatorOrApprover
+        campaign_id: uuid.UUID, host_id: uuid.UUID, ip: ClientIp, actor: Actor = "admin"
     ) -> None:
         with database.write() as db:
-            campaigns.exclude(db, str(campaign_id), str(host_id), user.name, ip)
+            campaigns.exclude(db, str(campaign_id), str(host_id), actor, ip)
         advance_campaigns()
 
-    @app.post("/admin/v1/campaigns/{campaign_id}/{action}", status_code=204)
+    @app.post("/admin/v1/campaigns/{campaign_id}/{action}", dependencies=admin, status_code=204)
     def campaign_action(
         campaign_id: uuid.UUID, action: Literal["approve", "pause", "resume", "cancel"],
-        ip: ClientIp, user: OperatorOrApprover,
+        ip: ClientIp, actor: Actor = "admin",
     ) -> None:
-        if action in ("approve", "resume"):
-            user.require(users.APPROVER)
         with database.write() as db:
-            if action in ("approve", "resume"):
-                check_approval(user, campaigns.requester(db, str(campaign_id)))
-            campaigns.act(db, str(campaign_id), action, user.name, ip)
+            campaigns.act(db, str(campaign_id), action, actor, ip)
         advance_campaigns()
 
-    @app.post("/admin/v1/hosts/{host_id}/{action}", status_code=204)
+    @app.post("/admin/v1/hosts/{host_id}/{action}", dependencies=admin, status_code=204)
     def host_action(
         host_id: uuid.UUID,
         action: Literal["approve", "inventory", "retire", "reset-token"],
         ip: ClientIp,
-        user: CurrentUser,
+        actor: Actor = "admin",
     ) -> None:
-        user.require(users.OPERATOR if action == "inventory" else users.ADMIN)
         with database.write() as db:
-            service.host_action(db, str(host_id), action, user.name, ip)
-        log.info("관리자 작업: %s, 서버 %s, 작업자 %r", action, host_id, user.name)
+            service.host_action(db, str(host_id), action, actor, ip)
+        log.info("관리자 작업: %s, 서버 %s, 작업자 %r", action, host_id, actor)
         notifier.notify(str(host_id))
 
     @app.get("/admin/v1/audit", dependencies=admin)

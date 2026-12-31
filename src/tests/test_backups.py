@@ -96,7 +96,7 @@ def test_old_format_and_old_schema(place, tmp_path):
     old = tmp_path / "ospatch-20260101-000000.db"
     dbm.backup(tmp_path / "db" / "t.db", old)
     db = sqlite3.connect(old)
-    db.executescript("DROP TABLE users; PRAGMA user_version = 5;")
+    db.executescript("PRAGMA user_version = 5;")
     db.close()
     place.restore(old)
     reopen(place)
