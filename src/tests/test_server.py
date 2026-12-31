@@ -115,3 +115,38 @@ def test_snapshot_plan(client, tmp_path):
 def test_default_config_is_valid():
     config = load_config(DEFAULT_CONFIG)
     assert config.local_url().endswith(f":{config.server.port}")
+
+
+def test_campaign_api(client):
+    machine = uuid.uuid4().hex
+    enrolled = client.post("/agent/v1/enroll", json={
+        **identity(), "agent_version": "0.3.0", "machine_id": machine}).json()
+    host = enrolled["host_id"]
+    client.post(f"/admin/v1/hosts/{host}/approve", headers=ADMIN)
+    auth = {"Authorization": "Bearer " + enrolled["token"]}
+    body = {"name": "정기", "host_ids": [host], "canary_host_ids": [host], "plan": {"mode": "all"}}
+    assert client.post("/admin/v1/campaigns", json={**body, "parallel": 0}).status_code == 422
+    remote = TestClient(client.app, client=("10.0.0.5", 50000))
+    assert remote.post("/admin/v1/campaigns", json=body).status_code == 403
+    path = "/admin/v1/campaigns/" + client.post(
+        "/admin/v1/campaigns", json=body, headers=ADMIN).json()["id"]
+
+    def run_job(kind):
+        job = client.post("/agent/v1/poll", headers=auth, json={
+            "machine_id": machine, "agent_version": "0.3.0", "active_jobs": []}).json()["job"]
+        assert job["type"] == kind
+        change = {"action": "upgrade", "name": "bash", "arch": "x86_64", "old_evr": "1", "new_evr": "2"}
+        client.put(f"/agent/v1/jobs/{job['id']}/report", headers=auth, json={"result": {
+            "success": True, "message": "ok", "changes": [change], "plan_sha256": "a"}})
+        return job["id"]
+
+    plan = run_job("patch.plan")
+    assert client.get(path).json()["state"] == "REVIEW"
+    assert client.get(path + "/packages").json()[0]["host_count"] == 1
+    assert client.post(f"/admin/v1/jobs/{plan}/apply").status_code == 409
+    assert client.post(path + "/pause").status_code == 409
+    assert client.post(path + "/approve", headers=ADMIN).status_code == 204
+    run_job("patch.apply")
+    done = client.get(path).json()
+    assert done["state"] == "COMPLETED" and done["approved_by"] == "tester"
+    assert client.get("/admin/v1/campaigns").json()[0]["counts"] == {"SUCCEEDED": 1}

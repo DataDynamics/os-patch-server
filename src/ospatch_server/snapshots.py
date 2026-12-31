@@ -80,5 +80,9 @@ def delete(db: Connection, snapshot_id: str, actor: str) -> None:
                           " ('SUCCEEDED', 'FAILED', 'CANCELLED', 'EXPIRED')"):
         if snapshot_id in json.loads(row["params"]).get("snapshots", []):
             raise ServiceError(409, f"{row['hostname']}의 진행 중인 작업이 사용하고 있어 삭제할 수 없습니다")
+    for row in db.execute(
+            "SELECT name, params FROM campaigns WHERE state NOT IN ('COMPLETED', 'CANCELLED')"):
+        if snapshot_id in json.loads(row["params"])["snapshots"]:
+            raise ServiceError(409, f"끝나지 않은 일괄 배포 '{row['name']}'이 사용하고 있어 삭제할 수 없습니다")
     db.execute("UPDATE snapshots SET deleted_at = ? WHERE id = ?", (timestamp(), snapshot_id))
     audit(db, actor, "snapshot.delete", snapshot_id, None, hostname="-", status="deleted")

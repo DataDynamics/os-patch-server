@@ -5,6 +5,7 @@ from textual.binding import Binding
 from textual.screen import Screen
 from textual.widgets import DataTable, Footer, Header, Input, Static
 
+from .campaigns import CampaignPlanScreen, CampaignScreen, CampaignsScreen
 from .client import AdminClient, ApiError
 from .common import ConfirmScreen, fill, local_time
 from .jobs import JobScreen, JobsScreen, PlanScreen, SnapshotsScreen
@@ -98,15 +99,26 @@ class ActionScreen(Screen):
 
 class HostsScreen(ActionScreen):
     BINDINGS = [
+        Binding("space", "mark", "선택"),
+        Binding("m", "mark_all", "모두"),
+        Binding("b", "campaign", "일괄 배포"),
+        Binding("g", "campaigns", "배포 목록"),
         Binding("j", "jobs", "작업 이력"),
         Binding("s", "snapshots", "스냅샷"),
         Binding("l", "audit", "감사 로그"),
         Binding("q", "app.quit", "종료"),
+        # 키는 그대로 동작하지만 하단 안내가 넘치지 않도록 서버 상세 화면에서만 표시한다.
+        Binding("i", "host('inventory')", "인벤토리 수집", show=False),
+        Binding("t", "host('reset-token')", "토큰 초기화", show=False),
+        Binding("x", "host('retire')", "폐기", show=False),
+        Binding("r", "reload", "새로고침", show=False),
     ]
 
     def __init__(self) -> None:
         super().__init__()
         self.hosts: dict[str, dict] = {}
+        # 검색어를 바꿔도 선택이 유지되도록 서버 정보를 따로 보관한다.
+        self.marked: dict[str, dict] = {}
 
     def compose(self) -> ComposeResult:
         yield Header(show_clock=True)
@@ -117,7 +129,7 @@ class HostsScreen(ActionScreen):
 
     def on_mount(self) -> None:
         table = self.query_one(DataTable)
-        table.add_columns("연결", "상태", "호스트명", "IP", "OS", "패키지", "재부팅", "마지막 연락")
+        table.add_columns("선택", "연결", "상태", "호스트명", "IP", "OS", "패키지", "재부팅", "마지막 연락")
         table.focus()
         self.load()
         self.set_interval(self.app.refresh_seconds, self.load)
@@ -145,15 +157,20 @@ class HostsScreen(ActionScreen):
             summary.update(Text(f"갱신 실패, 아래 목록은 이전 정보입니다. {exc}", "bold red"))
             return
         self.hosts = {host["id"]: host for host in hosts}
+        self.show()
+
+    def show(self) -> None:
+        hosts = list(self.hosts.values())
         active = [host for host in hosts if host["status"] != "retired"]
         online = sum(host["online"] for host in active)
-        summary.update(
-            f"서버 {len(active)}  |  온라인 {online}  |  오프라인 {len(active) - online}  |  "
+        self.query_one("#summary", Static).update(
+            f"선택 {len(self.marked)}  |  서버 {len(active)}  |  온라인 {online}  |  오프라인 {len(active) - online}  |  "
             f"승인 대기 {sum(host['status'] == 'pending' for host in active)}  |  "
             f"재부팅 필요 {sum(host['reboot_required'] is True for host in active)}"
         )
         fill(self.query_one(DataTable), [
             (host["id"], [
+                Text("✔", "bold green") if host["id"] in self.marked else "",
                 Text("● 온라인", "green") if host["online"] else Text("○ 오프라인", "red"),
                 Text(*STATUS[host["status"]]), Text(host["hostname"]),
                 Text(host["ip_address"] or "-"), os_text(host), str(host["package_count"]),
@@ -165,6 +182,49 @@ class HostsScreen(ActionScreen):
     def open_host(self) -> None:
         if host := self.current_host():
             self.app.push_screen(HostScreen(host))
+
+    def action_mark(self) -> None:
+        host = self.current_host()
+        if host is None:
+            return
+        if self.marked.pop(host["id"], None) is None:
+            if host["status"] != "approved":
+                self.notify("승인된 서버만 선택할 수 있습니다", severity="warning")
+                return
+            self.marked[host["id"]] = host
+        self.show()
+        self.query_one(DataTable).action_cursor_down()
+
+    def action_mark_all(self) -> None:
+        """화면에 보이는 서버를 모두 선택한다. 이미 모두 선택했으면 해제한다."""
+        shown = {key: host for key, host in self.hosts.items() if host["status"] == "approved"}
+        if shown.keys() <= self.marked.keys():
+            self.marked = {key: host for key, host in self.marked.items() if key not in shown}
+        else:
+            self.marked.update(shown)
+        self.show()
+
+    @work
+    async def action_campaign(self) -> None:
+        if not self.marked:
+            self.notify("먼저 space로 서버를 선택하십시오", severity="warning")
+            return
+        try:
+            snapshots = await self.app.client.snapshots()
+            hosts = sorted(self.marked.values(), key=lambda host: host["hostname"])
+            request = await self.app.push_screen_wait(CampaignPlanScreen(hosts, snapshots))
+            if request is None:
+                return
+            campaign_id = await self.app.client.create_campaign(request)
+        except ApiError as exc:
+            self.notify(str(exc), severity="error", markup=False)
+            return
+        self.marked.clear()
+        self.show()
+        self.app.push_screen(CampaignScreen(campaign_id))
+
+    def action_campaigns(self) -> None:
+        self.app.push_screen(CampaignsScreen())
 
     def action_jobs(self) -> None:
         self.app.push_screen(JobsScreen())
@@ -273,7 +333,7 @@ class PatchApp(App):
     CSS = """
     #summary, #info { height: auto; padding: 0 1; background: $panel; }
     DataTable { height: 1fr; }
-    ConfirmScreen, PlanScreen { align: center middle; }
+    ConfirmScreen, PlanScreen, CampaignPlanScreen { align: center middle; }
     #dialog { width: 76; max-height: 100%; height: auto; padding: 1 2; border: thick $warning; background: $surface; }
     #dialog Horizontal { height: auto; margin-top: 1; align-horizontal: right; }
     #dialog Button { margin-left: 2; }

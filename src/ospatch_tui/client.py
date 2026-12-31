@@ -66,6 +66,24 @@ class AdminClient:
     async def job_log(self, job_id: str) -> str:
         return (await self._call("GET", f"/admin/v1/jobs/{job_id}/log"))["log"]
 
+    async def create_campaign(self, request: dict) -> str:
+        return (await self._call("POST", "/admin/v1/campaigns", json=request))["id"]
+
+    async def campaigns(self) -> list[dict]:
+        return await self._call("GET", "/admin/v1/campaigns")
+
+    async def campaign(self, campaign_id: str) -> dict:
+        return await self._call("GET", f"/admin/v1/campaigns/{campaign_id}")
+
+    async def campaign_packages(self, campaign_id: str) -> list[dict]:
+        return await self._call("GET", f"/admin/v1/campaigns/{campaign_id}/packages")
+
+    async def campaign_action(self, campaign_id: str, action: str) -> None:
+        await self._call("POST", f"/admin/v1/campaigns/{campaign_id}/{action}")
+
+    async def exclude_host(self, campaign_id: str, host_id: str) -> None:
+        await self._call("POST", f"/admin/v1/campaigns/{campaign_id}/hosts/{host_id}/exclude")
+
     async def audit(self) -> list[dict]:
         return await self._call("GET", "/admin/v1/audit")
 

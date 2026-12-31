@@ -55,7 +55,8 @@ def _at_least(agent_version: str, minimum: tuple) -> bool:
 
 
 def _create(db: Connection, host_id: str, kind: str, params: dict, actor: str, ip: str | None,
-            expire_minutes: int, plan_job_id: str | None = None) -> str:
+            expire_minutes: int, plan_job_id: str | None = None,
+            campaign_id: str | None = None) -> str:
     host = db.execute("SELECT * FROM hosts WHERE id = ?", (host_id,)).fetchone()
     if host is None:
         raise ServiceError(404, "서버를 찾을 수 없습니다")
@@ -74,33 +75,43 @@ def _create(db: Connection, host_id: str, kind: str, params: dict, actor: str, i
     expires = datetime.now(timezone.utc) + timedelta(minutes=expire_minutes)
     db.execute(
         "INSERT INTO jobs (id, host_id, type, state, params, plan_job_id, hostname, os_id,"
-        " os_version, requested_by, created_at, expires_at)"
-        " VALUES (?, ?, ?, 'PENDING', ?, ?, ?, ?, ?, ?, ?, ?)",
+        " os_version, requested_by, created_at, expires_at, campaign_id)"
+        " VALUES (?, ?, ?, 'PENDING', ?, ?, ?, ?, ?, ?, ?, ?, ?)",
         (job_id, host_id, kind, json.dumps(params, ensure_ascii=False), plan_job_id,
          host["hostname"], host["os_id"], host["os_version"], actor, timestamp(),
-         timestamp(expires)))
+         timestamp(expires), campaign_id))
     _event(db, job_id, "PENDING", f"작업 생성: {actor}")
     audit(db, actor, f"job.{kind}", job_id, ip, hostname=host["hostname"], status="PENDING")
     return job_id
 
 
 def create_plan(db: Connection, host_id: str, params: dict, actor: str, ip: str | None,
-                expire_minutes: int) -> str:
-    return _create(db, host_id, PLAN, params, actor, ip, expire_minutes)
+                expire_minutes: int, campaign_id: str | None = None) -> str:
+    return _create(db, host_id, PLAN, params, actor, ip, expire_minutes, None, campaign_id)
 
 
 def create_apply(db: Connection, plan_id: str, actor: str, ip: str | None,
-                 expire_minutes: int) -> tuple[str, str]:
+                 expire_minutes: int, campaign_id: str | None = None) -> tuple[str, str]:
     plan = _get(db, plan_id)
     if plan["type"] != PLAN or plan["state"] != "SUCCEEDED":
         raise ServiceError(409, "완료된 미리 보기 작업만 설치할 수 있습니다")
+    if plan["campaign_id"] != campaign_id:
+        raise ServiceError(409, "일괄 배포의 미리 보기는 그 배포에서만 설치할 수 있습니다")
     result = json.loads(plan["result"])
     if not result["change_count"]:
         raise ServiceError(409, "변경할 패키지가 없습니다")
     # 검토한 내용 그대로 설치하도록 조건과 해시를 함께 넘긴다. Agent가 다시 계산해 비교한다.
     params = {**json.loads(plan["params"]), "plan_sha256": result["plan_sha256"]}
-    job_id = _create(db, plan["host_id"], APPLY, params, actor, ip, expire_minutes, plan_id)
+    job_id = _create(db, plan["host_id"], APPLY, params, actor, ip, expire_minutes, plan_id,
+                     campaign_id)
     return job_id, plan["host_id"]
+
+
+def withdraw(db: Connection, job_id: str, message: str) -> None:
+    """아직 전달하지 않은 작업을 취소한다."""
+    if _get(db, job_id)["state"] != "PENDING":
+        raise ServiceError(409, "이미 서버에 전달한 작업입니다")
+    _finish(db, job_id, "CANCELLED", None, message)
 
 
 def cancel(db: Connection, job_id: str, actor: str, ip: str | None) -> None:

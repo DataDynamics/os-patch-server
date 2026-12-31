@@ -2,7 +2,7 @@
 
 | 항목 | 내용 |
 |---|---|
-| 상태 | M1~M3 구현. M4 이후 미구현. 절에 **(미구현)**으로 표시한 내용은 계획 |
+| 상태 | M1~M3과 M4의 일괄 배포 구현. 재부팅과 2차 이후 기능은 미구현. 절에 **(미구현)**으로 표시한 내용은 계획 |
 | 작성일 | 2026-12-31 |
 | 대상 OS | CentOS 7, Rocky Linux 8 / 9 / 10 (주 대상). RHEL은 호환 대상 |
 | 운영 환경 | 폐쇄망 (외부망 접속 불가) |
@@ -385,13 +385,32 @@ Server 설치 번들에는 Server RPM, Python 3.12 RPM, Python wheel, EL 버전�
 
 ### 10.1 일괄 작업(campaign)
 
-1. 대상 서버와 패치 소스를 선택한다.
-2. 각 서버에서 `patch.plan`을 실행해 실제 변경 목록을 만든다.
-3. 검토자가 변경 목록과 재부팅 필요 여부를 확인하고 승인한다.
-4. 카나리 → 단계별 배포 순으로 진행한다.
-5. 단계별 성공 기준을 만족하면 다음 단계로 넘어간다.
+1. 대상 서버, 카나리 서버, 패치 조건을 정한다. 대상은 만들 때 고정한다.
+2. 각 서버에서 `patch.plan`을 실행해 실제 변경 목록을 만든다(동시 20대).
+3. 검토자가 변경 목록을 확인하고 승인한다.
+4. 카나리에 설치한다. 모두 성공하면 기본적으로 멈추고 관리자의 확인을 기다린다.
+5. 나머지 서버에 정해진 동시 실행 수만큼 설치한다.
 
-`patch.apply` 직전에 의존성을 다시 계산해 해시를 비교한다. 승인된 계획과 다르면 설치하지 않고 `PLAN_CHANGED` 사유로 실패 처리한다.
+```mermaid
+stateDiagram-v2
+    [*] --> PLANNING
+    PLANNING --> REVIEW: 계산 완료
+    PLANNING --> COMPLETED: 설치할 서버 없음
+    REVIEW --> RUNNING: 승인
+    RUNNING --> PAUSED: 카나리 완료, 자동 중단, 일시 중단
+    PAUSED --> RUNNING: 재개
+    RUNNING --> COMPLETED
+    PAUSED --> COMPLETED: 남은 서버 없음
+    PLANNING --> CANCELLED
+    REVIEW --> CANCELLED
+    RUNNING --> CANCELLED
+    PAUSED --> CANCELLED
+```
+
+- 진행 상태는 모두 DB에 있다. 작업 결과를 받을 때와 30초마다 다음 단계를 판단하므로 Server를 재시작해도 이어진다.
+- 한 서버는 끝나지 않은 일괄 작업 하나에만 들어갈 수 있다. 끝나지 않은 일괄 작업이 쓰는 스냅샷은 삭제할 수 없다.
+- 변경이 없거나 설치하지 못한 카나리는 검증한 것으로 보지 않는다. 카나리로 확인한 서버가 없으면 멈춘다.
+- `patch.apply` 직전에 의존성을 다시 계산해 해시를 비교한다. 승인된 계획과 다르면 설치하지 않고 `PLAN_CHANGED` 사유로 실패 처리한다. `host_repo`는 승인 후 내용이 바뀔 수 있으므로 일괄 배포에는 스냅샷을 권장한다.
 
 ### 10.2 작업 상태
 
@@ -439,7 +458,7 @@ stateDiagram-v2
 - 시각 오차
 - 서버에 등록된 사전 스크립트 결과
 
-### 10.4 재부팅과 검증
+### 10.4 재부팅과 검증 (미구현)
 
 - 재부팅 정책은 `never`, `if_required`, `always` 중에서 선택한다.
 - 필요 여부는 `needs-restarting -r`로 판단하고, 도구가 없으면 실행 중 커널과 설치된 커널을 비교한다. 비교만 한 경우 glibc 등의 변경은 놓칠 수 있으므로 판단 근거를 함께 기록한다.
@@ -448,7 +467,11 @@ stateDiagram-v2
 
 ### 10.5 자동 중단
 
-실패 수나 실패율이 기준을 넘으면 새 작업 전달을 멈춘다. 이미 설치 중인 서버는 끝까지 진행한다. 재개는 관리자가 직접 결정하며, 클러스터 그룹에는 동시 작업 수 제한(기본 1)을 적용한다.
+- 카나리 단계에서는 1대만 실패해도, 이후에는 실패 수가 `max_failures`(기본 0)를 넘으면 `PAUSED`로 바꾼다.
+- `FAILED`와 `UNKNOWN`을 실패로 센다. 시작 기한이 지나 설치하지 않은 서버(`EXPIRED`)는 바뀐 것이 없으므로 세지 않는다. 다만 카나리라면 멈춘다.
+- 중단하면 아직 전달하지 않은 작업을 회수해 설치 대기로 되돌린다. 이미 전달한 서버는 끝까지 진행한다.
+- 재개는 관리자가 직접 한다. 재개할 때까지의 실패는 확인한 것으로 표시해 다시 세지 않는다.
+- 서버 그룹과 클러스터별 동시 작업 수 제한은 **(미구현)**이다. 클러스터는 별도 일괄 작업으로 나누고 동시 실행 수를 1로 한다.
 
 ### 10.6 롤백
 
@@ -481,7 +504,8 @@ erDiagram
 | `host_packages` | host_id, name, epoch, version, release, arch, collected_at |
 | `snapshots` | id, kind, os_id, os_major, arch, repos, package_count, size_bytes, created_by, deleted_at |
 | `snapshot_rpms` | snapshot_id, nevra, sha256, signed (직접 올린 RPM만) |
-| `campaigns` | id, source, target_query, policy, state, requested_by, approved_by |
+| `campaigns` | id, name, state, message, params, parallel, max_failures, pause_after_canary, canary_done, requested_by, approved_by |
+| `campaign_hosts` | campaign_id, host_id, position, canary, plan_job_id, apply_job_id, excluded_reason, accepted |
 | `jobs` | id, campaign_id, host_id, type, state, failure_code, plan, spec, started_at, finished_at |
 | `job_events` | job_id, seq, state, message, agent_time, received_at |
 | `job_package_changes` | job_id, name, arch, action, old_evr, new_evr, result, advisory_ids |

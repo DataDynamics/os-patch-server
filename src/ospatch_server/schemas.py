@@ -138,6 +138,62 @@ class JobCreated(BaseModel):
     id: uuid.UUID
 
 
+class CampaignRequest(BaseModel):
+    name: Annotated[Text, StringConstraints(max_length=100)]
+    host_ids: list[uuid.UUID] = Field(min_length=1, max_length=5000)
+    # 가장 먼저 설치해 확인할 서버. 비어 있으면 카나리 단계가 없다.
+    canary_host_ids: list[uuid.UUID] = Field([], max_length=100)
+    parallel: int = Field(5, ge=1, le=100)
+    # 이 수를 넘으면 자동으로 중단한다. 카나리 단계에서는 하나만 실패해도 중단한다.
+    max_failures: int = Field(0, ge=0, le=5000)
+    pause_after_canary: bool = True
+    plan: PlanRequest
+
+
+class CampaignOut(BaseModel):
+    id: uuid.UUID
+    name: str
+    state: str
+    message: str
+    params: dict
+    parallel: int
+    max_failures: int
+    pause_after_canary: bool
+    canary_done: bool
+    requested_by: str
+    approved_by: str | None
+    created_at: datetime
+    finished_at: datetime | None
+    host_count: int
+    counts: dict[str, int]
+
+
+class CampaignHost(BaseModel):
+    host_id: uuid.UUID
+    hostname: str
+    os_id: str
+    os_version: str
+    canary: bool
+    state: str
+    change_count: int | None
+    reboot_required: bool | None
+    job_id: uuid.UUID | None
+    message: str | None
+
+
+class CampaignDetail(CampaignOut):
+    hosts: list[CampaignHost]
+
+
+class CampaignPackage(BaseModel):
+    action: str
+    name: str
+    arch: str
+    new_evr: str
+    host_count: int
+    example_host: str
+
+
 class ChangeItem(BaseModel):
     action: Literal["install", "upgrade", "downgrade", "remove"]
     name: Text
@@ -190,6 +246,7 @@ class JobOut(BaseModel):
     state: str
     params: dict
     plan_job_id: uuid.UUID | None
+    campaign_id: uuid.UUID | None
     hostname: str
     os_id: str
     os_version: str

@@ -49,10 +49,19 @@ class PlanScreen(ModalScreen[dict | None]):
         self.host = host
         self.snapshots = snapshots
 
+    def title_text(self) -> str:
+        return f"{self.host['hostname']} 패치 미리 보기 (설치하지 않고 변경 목록만 계산)"
+
+    def compose_top(self) -> ComposeResult:
+        yield from ()
+
+    def compose_bottom(self) -> ComposeResult:
+        yield from ()
+
     def compose(self) -> ComposeResult:
         with VerticalScroll(id="dialog"):
-            yield Static(f"{self.host['hostname']} 패치 미리 보기 (설치하지 않고 변경 목록만 계산)",
-                         markup=False)
+            yield Static(self.title_text(), markup=False)
+            yield from self.compose_top()
             with RadioSet():
                 yield RadioButton("전체 업데이트", value=True)
                 yield RadioButton("보안 업데이트만 (보안 권고 정보가 있는 repo 필요)")
@@ -61,12 +70,14 @@ class PlanScreen(ModalScreen[dict | None]):
             if self.snapshots:
                 yield Static("사용할 스냅샷 (선택하면 서버의 기존 repo는 쓰지 않음)")
                 yield SelectionList(*[
-                    (Text(f"{s['id']}  RPM {s['package_count']}개"), s["id"]) for s in self.snapshots])
+                    (Text(f"{s['id']}  RPM {s['package_count']}개"), s["id"]) for s in self.snapshots],
+                    id="snapshots")
             else:
                 yield Static("이 서버에 쓸 수 있는 스냅샷이 없어 서버에 설정된 repo를 사용합니다")
             yield Input(placeholder="패키지 이름 (지정한 패키지를 선택한 경우)", id="packages")
             yield Input(placeholder="제외할 패키지, 예: kernel* java*", id="exclude")
             yield Input(placeholder="함께 사용할 서버의 repo ID (스냅샷도 없으면 활성화된 전체)", id="repos")
+            yield from self.compose_bottom()
             with Horizontal():
                 yield Button("취소", id="no")
                 yield Button("미리 보기", id="yes", variant="primary")
@@ -75,17 +86,21 @@ class PlanScreen(ModalScreen[dict | None]):
     def pressed(self, event: Button.Pressed) -> None:
         if event.button.id != "yes":
             self.dismiss(None)
-            return
+        elif (request := self.collect()) is not None:
+            self.dismiss(request)
+
+    def collect(self) -> dict | None:
+        """입력한 조건을 돌려준다. 잘못된 입력이면 알리고 None을 돌려준다."""
         mode = MODES[self.query_one(RadioSet).pressed_index]
         packages = words(self.query_one("#packages", Input).value)
         if (mode in ("packages", "install")) != bool(packages):
             self.notify("패키지 이름은 '지정한 패키지'를 선택했을 때만, 하나 이상 입력하십시오",
                         severity="error")
-            return
-        selected = self.query_one(SelectionList).selected if self.snapshots else []
-        self.dismiss({"mode": mode, "packages": packages, "snapshots": list(selected),
-                      "exclude": words(self.query_one("#exclude", Input).value),
-                      "repos": words(self.query_one("#repos", Input).value)})
+            return None
+        selected = self.query_one("#snapshots", SelectionList).selected if self.snapshots else []
+        return {"mode": mode, "packages": packages, "snapshots": list(selected),
+                "exclude": words(self.query_one("#exclude", Input).value),
+                "repos": words(self.query_one("#repos", Input).value)}
 
 
 class SnapshotsScreen(Screen):
@@ -197,7 +212,7 @@ class JobScreen(Screen):
         job = self.job
         if action == "apply":
             return bool(job and job["type"] == "patch.plan" and job["state"] == "SUCCEEDED"
-                        and job["result"]["change_count"])
+                        and job["result"]["change_count"] and not job["campaign_id"])
         if action == "cancel":
             return bool(job and job["state"] in ("PENDING", "UNKNOWN"))
         if action == "log":
@@ -229,7 +244,7 @@ class JobScreen(Screen):
                          "bold yellow" if needed else "")
         for warning in result.get("warnings", []):
             lines.append(f"\n주의  {warning}", "yellow")
-        if job["type"] == "patch.plan" and job["state"] == "SUCCEEDED" and job["changes"]:
+        if job["type"] == "patch.plan" and job["state"] == "SUCCEEDED" and job["changes"] and not job["campaign_id"]:
             lines.append("\n아직 설치하지 않았습니다. 목록을 확인하고 u를 누르면 설치합니다.", "bold")
         info.update(lines)
         self.query_one("#events", Static).update(Text("\n").join(

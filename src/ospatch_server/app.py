@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
-from . import __version__, jobs, schemas, service, snapshots
+from . import __version__, campaigns, jobs, schemas, service, snapshots
 from .config import Config
 from .db import Database
 from .notifier import Notifier
@@ -35,6 +35,17 @@ def create_app(config: Config, database: Database) -> FastAPI:
     notifier = Notifier()
     presence = Presence()
 
+    def advance_campaigns() -> None:
+        """일괄 배포를 진행시킨다. 실패해도 다음 주기에 다시 하므로 호출한 요청은 성공으로 둔다."""
+        try:
+            with database.write() as db:
+                issued = campaigns.advance(db, config.jobs.expire_minutes)
+        except Exception:
+            log.exception("일괄 배포를 진행하지 못했습니다. 다음 주기에 다시 시도합니다")
+            return
+        for host_id in issued:
+            notifier.notify(host_id)
+
     def housekeeping() -> None:
         items = presence.take_dirty()
         try:
@@ -44,6 +55,8 @@ def create_app(config: Config, database: Database) -> FastAPI:
         except sqlite3.Error:
             presence.restore(items)
             log.exception("주기 작업 실패, 다음 주기에 다시 시도합니다")
+            return
+        advance_campaigns()
 
     async def housekeeping_loop() -> None:
         while True:
@@ -152,6 +165,7 @@ def create_app(config: Config, database: Database) -> FastAPI:
         if req.result:
             log.info("작업 결과: %s, 성공 %s, %s", job_id, req.result.success, req.result.code or "-")
             notifier.notify(host_id)
+            advance_campaigns()
         return response
 
     @app.put("/agent/v1/inventory", status_code=204)
@@ -237,6 +251,54 @@ def create_app(config: Config, database: Database) -> FastAPI:
         with database.write() as db:
             jobs.cancel(db, str(job_id), actor, ip)
         log.info("작업 취소: %s, 작업자 %r", job_id, actor)
+        advance_campaigns()
+
+    @app.get("/admin/v1/campaigns", dependencies=admin)
+    def campaign_list(
+        limit: Annotated[int, Query(ge=1, le=200)] = 50
+    ) -> list[schemas.CampaignOut]:
+        with database.read() as db:
+            return campaigns.list_campaigns(db, limit)
+
+    @app.post("/admin/v1/campaigns", dependencies=admin, status_code=201)
+    def create_campaign(
+        req: schemas.CampaignRequest, ip: ClientIp, actor: Actor = "admin"
+    ) -> schemas.JobCreated:
+        body = req.model_dump()
+        for key in ("host_ids", "canary_host_ids"):
+            body[key] = [str(host_id) for host_id in body[key]]
+        with database.write() as db:
+            campaign_id = campaigns.create(db, body, actor, ip)
+        advance_campaigns()
+        return {"id": campaign_id}
+
+    @app.get("/admin/v1/campaigns/{campaign_id}", dependencies=admin)
+    def campaign_detail(campaign_id: uuid.UUID) -> schemas.CampaignDetail:
+        with database.read() as db:
+            return campaigns.detail(db, str(campaign_id))
+
+    @app.get("/admin/v1/campaigns/{campaign_id}/packages", dependencies=admin)
+    def campaign_packages(campaign_id: uuid.UUID) -> list[schemas.CampaignPackage]:
+        with database.read() as db:
+            return campaigns.packages(db, str(campaign_id))
+
+    @app.post("/admin/v1/campaigns/{campaign_id}/hosts/{host_id}/exclude",
+              dependencies=admin, status_code=204)
+    def exclude_host(
+        campaign_id: uuid.UUID, host_id: uuid.UUID, ip: ClientIp, actor: Actor = "admin"
+    ) -> None:
+        with database.write() as db:
+            campaigns.exclude(db, str(campaign_id), str(host_id), actor, ip)
+        advance_campaigns()
+
+    @app.post("/admin/v1/campaigns/{campaign_id}/{action}", dependencies=admin, status_code=204)
+    def campaign_action(
+        campaign_id: uuid.UUID, action: Literal["approve", "pause", "resume", "cancel"],
+        ip: ClientIp, actor: Actor = "admin",
+    ) -> None:
+        with database.write() as db:
+            campaigns.act(db, str(campaign_id), action, actor, ip)
+        advance_campaigns()
 
     @app.post("/admin/v1/hosts/{host_id}/{action}", dependencies=admin, status_code=204)
     def host_action(

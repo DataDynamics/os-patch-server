@@ -8,6 +8,7 @@ pytest.importorskip("httpx")
 from textual.widgets import DataTable, Input, SelectionList, Static  # noqa: E402
 
 from ospatch_tui.app import AuditScreen, HostScreen, PatchApp  # noqa: E402
+from ospatch_tui.campaigns import CampaignPackagesScreen, CampaignScreen, CampaignsScreen  # noqa: E402
 from ospatch_tui.jobs import JobScreen, JobsScreen, LogScreen  # noqa: E402
 from ospatch_tui.client import ApiError  # noqa: E402
 
@@ -24,6 +25,7 @@ class FakeClient:
     def __init__(self):
         self.data = [host(1), host(2, reboot_required=True)]
         self.actions, self.fail = [], False
+        self.campaign_state = "REVIEW"
 
     async def hosts(self, query=""):
         if self.fail:
@@ -60,7 +62,7 @@ class FakeClient:
         return {"id": job_id, "hostname": "web-1", "os_id": "rocky", "os_version": "9",
                 "type": f"patch.{job_id}", "state": "SUCCEEDED", "requested_by": "kim",
                 "params": {"mode": "all", "packages": [], "exclude": ["kernel*"], "repos": []},
-                "message": "완료", "failure_code": None,
+                "message": "완료", "failure_code": None, "campaign_id": None,
                 "created_at": "2026-12-31T00:00:00Z",
                 "result": {"change_count": 1, "reboot_required": True, "warnings": ["[경고]"]},
                 "events": [{"state": "PENDING", "message": "", "received_at": "2026-12-31T00:00:00Z"}],
@@ -72,6 +74,36 @@ class FakeClient:
 
     async def job_log(self, job_id):
         return "[1/2] bash"
+
+    async def create_campaign(self, request):
+        self.actions.append(("campaign", request))
+        return "c1"
+
+    async def campaigns(self):
+        return [await self.campaign("c1")]
+
+    async def campaign(self, campaign_id):
+        members = [("1", "READY", True), ("2", "PLAN_FAILED", False)]
+        return {"id": campaign_id, "name": "정기[1]", "state": self.campaign_state, "message": "m",
+                "params": {"mode": "all", "packages": [], "exclude": [], "repos": []},
+                "parallel": 5, "max_failures": 0, "requested_by": "kim", "approved_by": None,
+                "created_at": "2026-12-31T00:00:00Z", "host_count": 2,
+                "counts": {"READY": 1, "PLAN_FAILED": 1},
+                "hosts": [{"host_id": i, "hostname": f"web-{i}", "os_id": "rocky", "os_version": "9",
+                           "canary": canary, "state": state, "change_count": 1,
+                           "reboot_required": None, "job_id": "plan", "message": None}
+                          for i, state, canary in members]}
+
+    async def campaign_packages(self, campaign_id):
+        return [{"action": "upgrade", "name": "bash", "arch": "x86_64", "new_evr": "5-2",
+                 "host_count": 2, "example_host": "web-1"}]
+
+    async def campaign_action(self, campaign_id, action):
+        self.actions.append((campaign_id, action))
+        self.campaign_state = "RUNNING"
+
+    async def exclude_host(self, campaign_id, host_id):
+        self.actions.append((campaign_id, "exclude", host_id))
 
     async def close(self):
         pass
@@ -87,10 +119,17 @@ def run(scenario):
     asyncio.run(main())
 
 
+# 대화상자의 응답을 기다리는 작업이라 끝나기를 기다리면 안 된다.
+WAITS_FOR_USER = ("action_host", "action_plan", "action_apply", "action_campaign", "action_act",
+                  "action_exclude")
+
+
 async def settle(pilot):
     await pilot.pause()
-    await pilot.app.workers.wait_for_complete(
-        [w for w in pilot.app.workers if w.name not in ("action_host", "action_plan", "action_apply")])
+    for _ in range(100):
+        if all(w.is_finished or w.name in WAITS_FOR_USER for w in pilot.app.workers):
+            break
+        await asyncio.sleep(0.02)
     await pilot.pause()
 
 
@@ -180,4 +219,54 @@ def test_snapshots():
         await pilot.press("s")
         await settle(pilot)
         assert app.screen.query_one(DataTable).row_count == 1
+    run(scenario)
+
+
+def test_campaign():
+    async def scenario(app, client, pilot):
+        await pilot.press("b", "space")
+        await settle(pilot)
+        assert app.screen.marked == {}  # 승인되지 않은 서버는 선택할 수 없다
+        client.data = [host(1, status="approved"), host(2, status="approved"), host(3)]
+        await pilot.press("r")
+        await settle(pilot)
+        await pilot.press("space", "space")
+        assert set(app.screen.marked) == {"1", "2"}
+        await pilot.press("m")
+        assert app.screen.marked == {}
+        await pilot.press("m", "b")
+        await settle(pilot)
+        app.screen.query_one("#yes").press()
+        await settle(pilot)
+        assert client.actions == []  # 이름이 없으면 진행하지 않는다
+        app.screen.query_one("#name", Input).value = "정기"
+        app.screen.query_one("#yes").press()
+        await settle(pilot)
+        assert client.actions == [("campaign", {
+            "name": "정기", "host_ids": ["1", "2"], "canary_host_ids": ["1"], "parallel": 5,
+            "max_failures": 0, "pause_after_canary": True,
+            "plan": {"mode": "all", "packages": [], "exclude": [], "repos": [], "snapshots": []}})]
+        assert isinstance(app.screen, CampaignScreen)
+        await pilot.press("v")
+        await settle(pilot)
+        assert isinstance(app.screen, CampaignPackagesScreen)
+        await pilot.press("escape", "y")  # 승인 대기 중에는 재개할 수 없다
+        await settle(pilot)
+        assert isinstance(app.screen, CampaignScreen)
+        await pilot.press("down", "x")
+        await settle(pilot)
+        await pilot.click("#yes")
+        await settle(pilot)
+        assert client.actions[-1] == ("c1", "exclude", "2")
+        await pilot.press("u")
+        await settle(pilot)
+        await pilot.click("#yes")
+        await settle(pilot)
+        assert client.actions[-1] == ("c1", "approve")
+        await pilot.press("escape", "g")
+        await settle(pilot)
+        assert isinstance(app.screen, CampaignsScreen) and app.screen.query_one(DataTable).row_count == 1
+        await pilot.press("enter")
+        await settle(pilot)
+        assert isinstance(app.screen, CampaignScreen)
     run(scenario)
