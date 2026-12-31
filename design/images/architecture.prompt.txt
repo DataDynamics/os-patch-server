@@ -1,0 +1,54 @@
+Generation mode: built-in image_gen; initial generation followed by connector routing edit.
+Final asset: design/images/architecture.png
+
+Use case: infographic-diagram
+Asset type: PNG architecture infographic embedded near the top of a Korean GitHub README.
+Primary request: Explain the implemented OS Patch Server architecture accurately. Render a polished, legible technical infographic, landscape approximately 2400x1600, flat editorial vector-style illustration, white background, dark navy typography, blue server cards, teal agent cards, amber offline transfer accents. Clear Korean sans-serif text with generous spacing; no tiny text, no decorative clutter, no watermarks. All typography sharp and readable when scaled to README width.
+Title: "OS Patch Server 아키텍처"
+Subtitle: "폐쇄망에서 패키지 반입부터 일괄 배포와 결과 확인까지"
+
+Layout: narrow external-source column at left outside a large rounded enclosure labelled "폐쇄망". Inside the enclosure, a larger central Patch Server panel and a right target-server panel, with ample central connection space. A compact bottom process strip is separate from the topology. All arrows have clear arrowheads and never run across text.
+
+Left external-source column:
+Heading "외부 환경"
+A download/server icon and text "미러 · ISO · 사내 RPM"
+Below: "reposync / 파일 준비"
+An amber dashed arrow enters the Patch Server import component, labelled "매체 · 망연계 반입".
+There is NO direct Internet connection to the managed hosts or the server.
+
+Central panel title "Patch Server"
+Small stack line "Python 3.12 · FastAPI / Uvicorn"
+Top administrative component "관리자 TUI" and small line "SSH 접속 후 실행 · Textual". Connect TUI to API with arrow labelled "관리 API".
+Main blue component "HTTP API · TCP 11111", subtitle "Agent 등록 · 승인 · 인벤토리".
+Adjacent or below component "작업 관리", subtitle "미리 보기 · 카나리 · 일괄 배포".
+Import component receiving amber transfer arrow: "RPM 반입 · 검증". Connect to storage "RPM 스냅샷", small line "repo/ · 변경 불가".
+Storage cylinder "SQLite", subtitle "등록 · 작업 큐 · 이력". Connect with API/work manager.
+Report document component "HTML 리포트", subtitle "report/ · 점검 및 작업 결과". Connect from work manager.
+
+Right panel title "대상 서버"
+Subtitle "CentOS 7 · Rocky 8 / 9 / 10"
+Vertical local pipeline:
+"Agent" with subtitle "systemd 서비스 · 서버별 토큰"
+down arrow to
+"Runner" with subtitle "독립 systemd 작업"
+down arrow to
+"yum / dnf" with subtitle "점검 · 설치 · 재부팅 후 확인" 
+Local footnote in panel "Agent 재시작 중에도 설치 유지".
+Important: reboot post-check is a capability of Agent/Runner system as a whole, so if possible put "점검 · 설치 · 재부팅 후 확인" under entire local pipeline rather than under yum / dnf alone; yum/dnf subtitle should instead be "패키지 다운로드 · 설치".
+
+Connections across server and target panel:
+1. Teal arrow FROM Agent TO HTTP API, labelled "HTTP long-poll · 토큰".
+2. Thin dashed blue return arrow FROM API TO Agent, labelled "응답으로 작업 전달".
+3. Teal arrow FROM Agent TO API (can merge with first arrow with an additional label), labelled "인벤토리 · 결과 · 로그".
+4. Blue arrow FROM RPM snapshot/server repo component TO yum / dnf, labelled "RPM 제공 · /repos". This is data flow for HTTP downloads initiated by yum/dnf. Add small caption "대상 서버에서 다운로드 요청".
+Show prominently below connections: "대상 서버 인바운드 포트 불필요".
+Avoid implying server-initiated network connections to Agent, dedicated message brokers, cloud services, external DB, collector application, TLS, agent auto-upgrade, scheduler cron, rollback or any unimplemented components.
+
+Bottom strip heading "운영 흐름"
+Five steps with modest numbered badges and right arrows:
+"1  RPM 반입" → "2  미리 보기 / 정밀 점검" → "3  관리자 승인" → "4  카나리 → 일괄 설치" → "5  결과 리포트"
+Small footnote: "재부팅은 배포 정책 또는 관리자 요청에 따라 실행".
+Use exact provided Korean text, balanced negative space and a professional documentation aesthetic. Prioritize correct topology and legibility over decorative art.
+
+Final connector routing edit:
+Edit this architecture infographic. Preserve all Korean text, colors, layout, typography, cards, icons and the bottom process strip. Change ONLY routing of connector lines for technical accuracy: (1) The HTTP long-poll and inventory/result/log teal lines and dashed blue job-response line must all terminate on the Agent card itself, not Runner or a generic enclosing outline; use neat right-angle routing in the gap between panels. The teal arrowheads still point LEFT toward HTTP API, the dashed blue arrowhead points RIGHT into Agent. (2) The blue RPM providing line must visibly originate at the RPM 스냅샷 card and terminate on the LEFT EDGE of the yum / dnf card. Route it BELOW the SQLite card without touching, crossing, or passing behind SQLite, and do not overlap any text. Keep 'RPM 제공 · /repos' and '대상 서버에서 다운로드 요청' clearly attached to this line. The API and work manager can retain their independent SQLite connections. If necessary shift the SQLite card up slightly to create a clear lower horizontal RPM connector lane, keeping all text readable. No other changes. Maintain the same image dimensions and all exact original Korean text.

@@ -5,6 +5,14 @@
 
 현재 구현 범위는 **M1(Agent 등록, 승인, 인벤토리)**, **M2(한 서버의 패치 미리 보기, 설치, 이력)**, **M3(미러, ISO, RPM 파일 반입과 배포)**, **M4(일괄 배포, 재부팅)**이다.
 
+## 아키텍처
+
+![OS Patch Server 아키텍처: 외부 RPM을 폐쇄망으로 반입하고, TUI와 HTTP API로 작업을 관리하며, 대상 서버의 Agent와 Runner가 yum/dnf로 패치를 설치하는 구조](design/images/architecture.png)
+
+외부에서 준비한 미러·ISO·RPM을 반입해 변경 불가능한 스냅샷으로 보관한다. 관리자는 SSH로 Patch Server에 접속해 TUI에서 점검과 배포를 승인한다.
+대상 서버의 Agent가 HTTP long-poll로 작업을 받고 결과를 보고하며, yum/dnf가 Patch Server의 RPM을 내려받는다. 대상 서버에 인바운드 포트를 열 필요가 없다.
+등록 정보와 작업 이력은 SQLite에, 점검·작업 결과 리포트는 `report/`에 저장한다.
+
 ## 디렉터리
 
 | 경로 | 내용 |
