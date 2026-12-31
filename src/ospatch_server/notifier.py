@@ -29,6 +29,15 @@ class Notifier:
         if self._loop:
             self._loop.call_soon_threadsafe(self._wake, host_id)
 
+    def close(self) -> None:
+        """종료할 때 대기 중인 poll을 모두 정상 응답으로 끝낸다."""
+        if self._loop:
+            self._loop.call_soon_threadsafe(self._wake_all)
+
+    def _wake_all(self) -> None:
+        for host_id in list(self._waiters):
+            self._wake(host_id)
+
     def _wake(self, host_id: str) -> None:
         for event in self._waiters.get(host_id, ()):
             event.set()

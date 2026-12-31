@@ -88,7 +88,7 @@ class Database:
         expected = _migrations()[-1][0]
         if _version(self._keeper) != expected:
             self._keeper.close()
-            raise DatabaseError("DB 스키마 버전이 맞지 않습니다. bin/start.sh로 실행하십시오")
+            raise DatabaseError("DB 스키마 버전이 맞지 않습니다. bin/server-start.sh로 실행하십시오")
 
     @contextmanager
     def _transaction(self, begin: str):

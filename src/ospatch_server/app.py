@@ -68,6 +68,8 @@ def create_app(config: Config, database: Database) -> FastAPI:
         docs_url=None, redoc_url=None, openapi_url=None,
     )
 
+    app.state.notifier = notifier
+
     @app.exception_handler(service.ServiceError)
     async def handle_service_error(request: Request, exc: service.ServiceError):
         log.warning(

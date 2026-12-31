@@ -2,7 +2,7 @@
 # 종료 코드: 0 정상, 1 프로세스는 있으나 응답 이상, 3 중지 또는 미설치
 source "$(dirname "${BASH_SOURCE[0]}")/common.sh"
 if [[ ! -x "$PYTHON" ]]; then
-    echo "상태: 미설치 (bin/install.sh를 실행하십시오)"
+    echo "상태: 미설치 (bin/server-install.sh를 실행하십시오)"
     exit 3
 fi
 

@@ -10,11 +10,10 @@ from .config import PROJECT_ROOT, load_config
 from .logs import log_config
 
 
-def health(host: str, port: int) -> int:
-    host = {"0.0.0.0": "127.0.0.1", "::": "[::1]"}.get(host, host)
+def health(url: str) -> int:
     opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     try:
-        with opener.open(f"http://{host}:{port}/healthz", timeout=5) as response:
+        with opener.open(f"{url}/healthz", timeout=5) as response:
             print(json.load(response)["version"])
         return 0
     except (OSError, ValueError, KeyError) as exc:
@@ -32,7 +31,7 @@ def main() -> int:
         if command == "check-config":
             return 0
         if command == "health":
-            return health(config.server.host, config.server.port)
+            return health(config.local_url())
         if command == "migrate":
             db.migrate(db_path)
             return 0
@@ -53,13 +52,21 @@ def main() -> int:
     except (OSError, ValueError, sqlite3.Error, db.DatabaseError) as exc:
         print(f"오류: {exc}", file=sys.stderr)
         return 2
-    uvicorn.run(
+    server = uvicorn.Server(uvicorn.Config(
         app, host=config.server.host, port=config.server.port, log_level=config.server.log_level,
         log_config=logging_config,
         # 자동 승인이 접속 IP를 기준으로 하므로 위조 가능한 X-Forwarded-For를 믿지 않는다.
         proxy_headers=False, access_log=config.server.log_level == "debug",
         timeout_graceful_shutdown=5,
-    )
+    ))
+    handle_exit = server.handle_exit
+
+    def exit_gracefully(sig, frame) -> None:
+        app.state.notifier.close()
+        handle_exit(sig, frame)
+
+    server.handle_exit = exit_gracefully
+    server.run()
     return 0
 
 

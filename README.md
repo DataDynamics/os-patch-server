@@ -23,8 +23,8 @@
 `package/README.md`에 따라 파일을 준비하고, Python 3.12를 설치한 뒤 진행한다. DB는 SQLite를 사용하므로 별도로 설치하지 않는다.
 
 ```bash
-bin/install.sh
-bin/start.sh
+bin/server-install.sh
+bin/server-start.sh
 bin/tui.sh
 ```
 
@@ -32,20 +32,29 @@ TUI에는 로그인이 없다. 관리자 기능은 Patch Server 자신에서 온
 
 | 스크립트 | 기능 |
 |---|---|
-| `start.sh`, `stop.sh`, `restart.sh` | 시작(DB 스키마 갱신 포함), 중지, 재시작 |
-| `status.sh` | 상태 확인. 종료 코드 0 정상, 1 응답 이상, 3 중지 |
+| `server-start.sh`, `server-stop.sh`, `server-restart.sh` | 시작(DB 스키마 갱신 포함), 중지, 재시작 |
+| `server-status.sh` | 상태 확인. 종료 코드 0 정상, 1 응답 이상, 3 중지 |
 | `tui.sh` | 관리 화면 |
-| `backup.sh` | DB 백업. 실행 중에도 가능하며 `var/backup/`에 저장 |
-| `install.sh` | 폐쇄망 설치 |
+| `server-backup.sh` | DB 백업. 실행 중에도 가능하며 `var/backup/`에 저장 |
+| `server-install.sh` | 폐쇄망 설치 |
 | `download-packages.sh`, `build-agent.sh` | 외부 PC에서 wheel 다운로드, Agent RPM 빌드 |
 
 ## Agent 설치
 
 ```bash
 sudo dnf install --nogpgcheck ./ospatch-agent-0.1.0-1.el9.noarch.rpm   # CentOS 7은 yum, el7
-sudo ospatch-agent enroll --server http://<Patch Server>:8080
-sudo systemctl enable --now ospatch-agent
+sudo ospatch-agent enroll --server http://<Patch Server>:11111
+sudo /usr/lib/ospatch-agent/bin/agent-start.sh
 ```
+
+Agent 스크립트는 RPM과 함께 대상 서버의 `/usr/lib/ospatch-agent/bin/`에 설치된다.
+
+| 스크립트 | 기능 |
+|---|---|
+| `agent-start.sh` | 시작. 재부팅 후 자동 시작도 함께 설정 |
+| `agent-stop.sh` | 중지. 재부팅하면 다시 시작되며, 계속 꺼 두려면 `--disable` 사용 |
+| `agent-restart.sh` | 재시작 |
+| `agent-status.sh` | 버전, 등록 여부, 실행 상태. 종료 코드 0 실행 중, 3 중지 또는 미설치 |
 
 Agent 로그는 대상 서버에서 `journalctl -u ospatch-agent`로 확인한다.
 
@@ -62,8 +71,8 @@ HTTP API 테스트는 `package/requirements.txt`의 패키지가 있어야 실�
 ## 복구
 
 ```bash
-bin/stop.sh
+bin/server-stop.sh
 rm -f db/ospatch.db-wal db/ospatch.db-shm
 cp var/backup/ospatch-<시각>.db db/ospatch.db
-bin/start.sh
+bin/server-start.sh
 ```

@@ -8,7 +8,7 @@ pytest.importorskip("httpx")
 from fastapi.testclient import TestClient  # noqa: E402
 
 from ospatch_server.app import create_app  # noqa: E402
-from ospatch_server.config import Config, load_config  # noqa: E402
+from ospatch_server.config import DEFAULT_CONFIG, Config, load_config  # noqa: E402
 from ospatch_server.db import Database, migrate  # noqa: E402
 
 ADMIN = {"X-Ospatch-Actor": "tester"}
@@ -69,4 +69,5 @@ def test_admin_is_limited_by_address(client):
 
 
 def test_default_config_is_valid():
-    assert load_config().server.port == 8080
+    config = load_config(DEFAULT_CONFIG)
+    assert config.local_url().endswith(f":{config.server.port}")

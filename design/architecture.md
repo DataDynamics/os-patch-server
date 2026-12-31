@@ -36,7 +36,7 @@
 ### 1.3 가정
 
 - 대상은 수천 대 이하이며, Server 1대로 처리한다. 실제 한계는 부하 시험으로 확인한다.
-- 대상 서버에서 Server의 TCP 8080(설정 가능)으로 나가는 연결이 가능하다.
+- 대상 서버에서 Server의 TCP 11111(설정 가능)으로 나가는 연결이 가능하다.
 - Server와 대상 서버는 접근이 통제된 관리망에 있다. 통신을 암호화하지 않으므로 이 가정이 보안의 핵심이다.
 - 내부 NTP로 시각을 맞춘다. 작업 만료와 유지보수 시간대 판단에 필요하다.
 - 패치 파일은 외부에서 받아 매체나 망연계로 반입한다.
@@ -158,8 +158,8 @@ sudo yum install --nogpgcheck ./ospatch-agent-1.0.0-1.el7.noarch.rpm
 # Rocky 8 이상
 sudo dnf install --nogpgcheck ./ospatch-agent-1.0.0-1.el9.noarch.rpm
 
-sudo ospatch-agent enroll --server http://patch.example.internal:8080
-sudo systemctl enable --now ospatch-agent
+sudo ospatch-agent enroll --server http://patch.example.internal:11111
+sudo /usr/lib/ospatch-agent/bin/agent-start.sh
 ```
 
 1. Agent가 호스트명, `machine-id`, OS 정보를 보내 등록을 요청한다.
@@ -318,7 +318,7 @@ RPM 의존성은 서버마다 설치된 패키지가 달라 업로드 시점에 
 ```ini
 [ospatch-snapshot]
 name=OS Patch Snapshot
-baseurl=http://patch.example.internal:8080/repos/rocky9-20270105/x86_64/baseos/
+baseurl=http://patch.example.internal:11111/repos/rocky9-20270105/x86_64/baseos/
 enabled=1
 gpgcheck=0
 repo_gpgcheck=0
@@ -529,7 +529,7 @@ erDiagram
 
 ### 필요한 보완 조치
 
-- Patch Server의 8080 포트는 대상 서버 대역과 관리자 단말에서만 접근하도록 방화벽으로 제한한다.
+- Patch Server의 11111 포트는 대상 서버 대역과 관리자 단말에서만 접근하도록 방화벽으로 제한한다.
 - 관리망을 일반 업무망과 분리한다.
 - 업로드 권한과 실행 승인 권한을 분리하고, 업로드한 RPM의 해시와 작업자를 기록한다.
 - 임의 명령 실행은 이 설정에서도 제공하지 않는다.
@@ -559,7 +559,7 @@ TLS는 앞단 프록시와 Agent의 `server` 주소 설정으로, GPG 검증은 
 | Server 디스크 부족 | 새 반입과 업로드 차단, 이력 기록용 공간은 별도 확보 |
 | Server 유실 | DB, RPM 저장소, 설정 백업으로 복구 |
 
-DB는 `bin/backup.sh`로 실행 중에 백업한다. 파일을 직접 복사하면 WAL의 최신 내용이 빠질 수 있다. RPM 저장소와 `config/`도 함께 백업한다. 복구 절차는 릴리스 전에 실제로 시험한다.
+DB는 `bin/server-backup.sh`로 실행 중에 백업한다. 파일을 직접 복사하면 WAL의 최신 내용이 빠질 수 있다. RPM 저장소와 `config/`도 함께 백업한다. 복구 절차는 릴리스 전에 실제로 시험한다.
 
 ## 14. 기능 우선순위
 
@@ -573,7 +573,8 @@ DB는 `bin/backup.sh`로 실행 중에 백업한다. 파일을 직접 복사하�
 
 ```
 os-patch-server/
-├── bin/                    # start.sh, stop.sh, status.sh, tui.sh, install.sh 등
+├── bin/                    # server-*.sh(Patch Server용), agent-*.sh(대상 서버용, RPM에 포함),
+│                           # server-start.sh, server-stop.sh, server-status.sh, tui.sh, server-install.sh 등
 ├── config/config.yaml
 ├── design/architecture.md
 ├── package/                # 폐쇄망 설치 파일

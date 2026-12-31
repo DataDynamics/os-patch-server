@@ -17,7 +17,7 @@ class Section(BaseModel):
 
 class ServerConfig(Section):
     host: str = "0.0.0.0"
-    port: int = Field(8080, ge=1, le=65535)
+    port: int = Field(11111, ge=1, le=65535)
     log_level: Literal["debug", "info", "warning", "error"] = "info"
 
 
@@ -47,7 +47,7 @@ class AgentConfig(Section):
 
 
 class TuiConfig(Section):
-    server_url: str = "http://127.0.0.1:8080"
+    server_url: str | None = None
     refresh_seconds: int = Field(10, ge=2)
 
 
@@ -59,6 +59,11 @@ class Config(Section):
     enrollment: EnrollmentConfig = EnrollmentConfig()
     agent: AgentConfig = AgentConfig()
     tui: TuiConfig = TuiConfig()
+
+    def local_url(self) -> str:
+        """같은 서버에서 접속할 주소. 모든 주소에서 받는 설정이면 loopback을 쓴다."""
+        host = {"0.0.0.0": "127.0.0.1", "::": "[::1]"}.get(self.server.host, self.server.host)
+        return f"http://{host}:{self.server.port}"
 
     @staticmethod
     def resolve(path: Path) -> Path:

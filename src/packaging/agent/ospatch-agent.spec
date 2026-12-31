@@ -1,4 +1,4 @@
-# bin/build-agent.sh가 agent_version, el, python_path, python_dep, srcroot를 전달한다.
+# bin/build-agent.sh가 agent_version, el, python_path, python_dep, srcroot, binroot를 전달한다.
 %global __os_install_post %{nil}
 %global debug_package %{nil}
 # 빌드 서버의 기본 압축 방식(zstd 등)은 EL7 rpm이 읽지 못할 수 있다.
@@ -15,17 +15,23 @@ AutoReqProv:    no
 Requires:       %{python_dep}
 Requires:       rpm
 Requires:       systemd
+Requires:       bash
 
 %description
 Agent that reports inventory to OS Patch Server.
 
 %install
 install -d %{buildroot}/usr/lib/ospatch-agent/ospatch_agent
+install -d %{buildroot}/usr/lib/ospatch-agent/bin
 install -d %{buildroot}/usr/bin %{buildroot}/usr/lib/systemd/system
 install -d -m 0755 %{buildroot}/etc/ospatch
 install -m 0644 %{srcroot}/ospatch_agent/*.py %{buildroot}/usr/lib/ospatch-agent/ospatch_agent/
 install -m 0644 %{srcroot}/packaging/agent/__main__.py %{buildroot}/usr/lib/ospatch-agent/
 install -m 0644 %{srcroot}/packaging/agent/ospatch-agent.service %{buildroot}/usr/lib/systemd/system/
+install -m 0644 %{binroot}/agent-common.sh %{buildroot}/usr/lib/ospatch-agent/bin/
+for name in start stop restart status; do
+    install -m 0755 %{binroot}/agent-$name.sh %{buildroot}/usr/lib/ospatch-agent/bin/
+done
 cat > %{buildroot}/usr/bin/ospatch-agent <<'EOF'
 #!/bin/sh
 export PYTHONIOENCODING=utf-8

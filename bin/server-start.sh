@@ -6,7 +6,7 @@ mkdir -p "$ROOT/var/run" "$ROOT/log"
 
 # 동시에 두 번 실행되는 것을 막는다.
 exec 9>"$ROOT/var/run/start.lock"
-flock -n 9 || die "다른 start.sh가 실행 중입니다."
+flock -n 9 || die "다른 server-start.sh가 실행 중입니다."
 
 if pid="$(server_pid)"; then
     echo "이미 실행 중입니다 (PID $pid)."

@@ -9,7 +9,7 @@ temp="$(mktemp -d)"
 trap 'rm -rf "$temp"' EXIT
 build() {
     rpmbuild -bb --quiet --define "_topdir $temp" --define "_rpmdir $temp/out" \
-        --define "srcroot $ROOT/src" --define "agent_version $VERSION" \
+        --define "srcroot $ROOT/src" --define "binroot $ROOT/bin" --define "agent_version $VERSION" \
         --define "el $1" --define "python_path $2" --define "python_dep $3" \
         "$ROOT/src/packaging/agent/ospatch-agent.spec"
 }

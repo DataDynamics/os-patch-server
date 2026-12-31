@@ -16,7 +16,7 @@ export PYTHONUTF8=1
 die() { echo "오류: $*" >&2; exit 1; }
 
 require_install() {
-    [[ -x "$PYTHON" ]] || die "설치되지 않았습니다. bin/install.sh를 먼저 실행하십시오."
+    [[ -x "$PYTHON" ]] || die "설치되지 않았습니다. bin/server-install.sh를 먼저 실행하십시오."
 }
 
 # 실행 중인 서버의 PID를 출력한다. PID가 다른 프로세스에 재사용된 경우는 제외한다.

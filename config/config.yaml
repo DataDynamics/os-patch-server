@@ -31,5 +31,6 @@ agent:
   offline_after_seconds: 120
 
 tui:
-  server_url: http://127.0.0.1:8080
+  # 기본값은 이 서버의 server.port다. 다른 PC에서 TUI를 실행할 때만 지정한다.
+  # server_url: http://10.0.0.10:11111
   refresh_seconds: 10

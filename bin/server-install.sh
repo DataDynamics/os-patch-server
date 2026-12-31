@@ -14,4 +14,4 @@ mkdir -p "$ROOT/var/run" "$ROOT/log" "$ROOT/db"
 "$PYTHON" -m pip install --quiet --disable-pip-version-check --no-index \
     --find-links "$ROOT/package/wheels" -r "$ROOT/package/requirements.txt"
 
-echo "설치 완료. bin/start.sh로 시작하십시오."
+echo "설치 완료. bin/server-start.sh로 시작하십시오."

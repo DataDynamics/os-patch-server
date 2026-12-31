@@ -103,7 +103,7 @@ def main():
     commands = parser.add_subparsers(dest="command")
     commands.required = True
     enroll_parser = commands.add_parser("enroll", help="Patch Server에 등록")
-    enroll_parser.add_argument("--server", required=True, help="예: http://10.0.0.10:8080")
+    enroll_parser.add_argument("--server", required=True, help="예: http://10.0.0.10:11111")
     commands.add_parser("run", help="서비스 실행 (systemd가 사용)")
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s", stream=sys.stderr)
