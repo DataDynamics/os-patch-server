@@ -26,6 +26,7 @@ class FakeClient:
         self.data = [host(1), host(2, reboot_required=True)]
         self.actions, self.fail = [], False
         self.campaign_state = "REVIEW"
+        self.job_state = "SUCCEEDED"
 
     async def hosts(self, query=""):
         if self.fail:
@@ -63,9 +64,12 @@ class FakeClient:
         self.actions.append(("apply", plan_id))
         return "apply"
 
+    async def cancel(self, job_id):
+        self.actions.append(("cancel", job_id))
+
     async def job(self, job_id):
         return {"id": job_id, "hostname": "web-1", "os_id": "rocky", "os_version": "9",
-                "type": f"patch.{job_id}", "state": "SUCCEEDED", "requested_by": "kim",
+                "type": f"patch.{job_id}", "state": self.job_state, "requested_by": "kim",
                 "params": {"mode": "all", "packages": [], "exclude": ["kernel*"], "repos": []},
                 "message": "완료", "failure_code": None, "reports": ["r.html"], "campaign_id": None,
                 "created_at": "2026-12-31T00:00:00Z",
@@ -126,7 +130,7 @@ def run(scenario):
 
 # 대화상자의 응답을 기다리는 작업이라 끝나기를 기다리면 안 된다.
 WAITS_FOR_USER = ("action_reboot", "action_host", "action_plan", "action_apply", "action_campaign", "action_act",
-                  "action_exclude")
+                  "action_exclude", "action_cancel")
 
 
 async def settle(pilot):
@@ -297,4 +301,50 @@ def test_reboot_requires_confirmation():
         await pilot.click("#yes")
         await settle(pilot)
         assert client.actions == [("reboot", "1")] and isinstance(app.screen, JobScreen)
+    run(scenario)
+
+
+@pytest.mark.parametrize("key, expected", [
+    ("a", ("1", "approve")), ("t", ("1", "reset-token")), ("x", ("1", "retire")),
+    ("e", ("reboot", "1")), ("p", "1"), ("b", "campaign"),
+])
+def test_host_list_refresh_keeps_open_dialog(key, expected):
+    """창이 열린 동안 목록이 자동 갱신되어도 실행한 작업이 사라지지 않아야 한다."""
+    async def scenario(app, client, pilot):
+        hosts = app.screen
+        if key == "b":
+            client.data = [host(1, status="approved")]
+            hosts.load()
+            await settle(pilot)
+            await pilot.press("m")
+        await pilot.press(key)
+        await settle(pilot)
+        assert app.screen is not hosts
+        hosts.load()
+        await settle(pilot)
+        if key == "b":
+            app.screen.query_one("#name", Input).value = "정기"
+        app.screen.query_one("#yes").press()
+        await settle(pilot)
+        assert len(client.actions) == 1
+        assert client.actions[0] == expected or client.actions[0][0] == expected
+    run(scenario)
+
+
+def test_job_refresh_keeps_cancel_dialog():
+    async def scenario(app, client, pilot):
+        client.job_state = "PENDING"
+        await pilot.press("j")
+        await settle(pilot)
+        await pilot.press("enter")
+        await settle(pilot)
+        job = app.screen
+        await pilot.press("c")
+        await settle(pilot)
+        assert app.screen is not job
+        job.refresh_running()
+        await settle(pilot)
+        app.screen.query_one("#yes").press()
+        await settle(pilot)
+        assert client.actions == [("cancel", "plan")]
     run(scenario)

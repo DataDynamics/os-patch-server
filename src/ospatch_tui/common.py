@@ -7,6 +7,9 @@ from textual.containers import Horizontal, Vertical
 from textual.screen import ModalScreen
 from textual.widgets import Button, DataTable, Static
 
+# 갱신(exclusive)은 같은 그룹의 이전 작업을 취소한다. 확인 창의 응답을 기다리는 작업까지 취소하지 않도록 그룹을 나눈다.
+LOAD = "load"
+
 
 def local_time(value: str | None) -> str:
     return datetime.fromisoformat(value).astimezone().strftime("%m-%d %H:%M:%S") if value else "-"

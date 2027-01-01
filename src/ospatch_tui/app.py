@@ -7,7 +7,7 @@ from textual.widgets import DataTable, Footer, Header, Input, Static
 
 from .campaigns import CampaignPlanScreen, CampaignScreen, CampaignsScreen
 from .client import AdminClient, ApiError
-from .common import ConfirmScreen, fill, local_time
+from .common import LOAD, ConfirmScreen, fill, local_time
 from .jobs import JobScreen, JobsScreen, PlanScreen, SnapshotsScreen
 
 STATUS = {
@@ -163,7 +163,7 @@ class HostsScreen(ActionScreen):
     def search_changed(self) -> None:
         self.load()
 
-    @work(exclusive=True)
+    @work(exclusive=True, group=LOAD)
     async def load(self) -> None:
         summary = self.query_one("#summary", Static)
         try:
@@ -286,7 +286,7 @@ class HostScreen(ActionScreen):
     def search_changed(self) -> None:
         self.load()
 
-    @work(exclusive=True)
+    @work(exclusive=True, group=LOAD)
     async def load(self) -> None:
         info = self.query_one("#info", Static)
         try:
@@ -365,7 +365,7 @@ class AuditScreen(Screen):
         self.query_one("#info", Static).update(
             f"번호 {item['id']}   대상 {item['target']}\n결과 {item['detail'].get('status', '-')}" if item else "")
 
-    @work(exclusive=True)
+    @work(exclusive=True, group=LOAD)
     async def load(self, before: int | None = None) -> None:
         try:
             logs = await self.app.client.audit(self.query_one(Input).value.strip(), before)

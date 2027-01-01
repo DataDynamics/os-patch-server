@@ -7,7 +7,7 @@ from textual.screen import Screen
 from textual.widgets import Checkbox, DataTable, Footer, Header, Input, RadioButton, RadioSet, SelectionList, Static
 
 from .client import ApiError
-from .common import ConfirmScreen, fill, local_time
+from .common import LOAD, ConfirmScreen, fill, local_time
 from .jobs import CHANGES, REFRESH_SECONDS, STATES, JobScreen, PlanScreen, describe
 
 CAMPAIGN_STATES = {
@@ -97,7 +97,7 @@ class CampaignsScreen(Screen):
     def on_screen_resume(self) -> None:
         self.action_load()
 
-    @work(exclusive=True)
+    @work(exclusive=True, group=LOAD)
     async def action_load(self) -> None:
         try:
             campaigns = await self.app.client.campaigns()
@@ -160,7 +160,7 @@ class CampaignScreen(Screen):
             return state is not None and state not in FINAL
         return True
 
-    @work(exclusive=True)
+    @work(exclusive=True, group=LOAD)
     async def load(self) -> None:
         info = self.query_one("#info", Static)
         try:
@@ -270,7 +270,7 @@ class CampaignPackagesScreen(Screen):
         self.query_one(DataTable).focus()
         self.load()
 
-    @work(exclusive=True)
+    @work(exclusive=True, group=LOAD)
     async def load(self) -> None:
         try:
             packages = await self.app.client.campaign_packages(self.campaign_id)

@@ -11,7 +11,7 @@ from textual.widgets import (
     Button, Checkbox, DataTable, Footer, Header, Input, RadioButton, RadioSet, SelectionList, Static)
 
 from .client import ApiError
-from .common import ConfirmScreen, fill, local_time
+from .common import LOAD, ConfirmScreen, fill, local_time
 
 TYPES = {"patch.plan": "미리 보기", "patch.apply": "설치", "host.reboot": "재부팅"}
 STATES = {
@@ -126,7 +126,7 @@ class SnapshotsScreen(Screen):
         self.query_one(DataTable).focus()
         self.action_load()
 
-    @work(exclusive=True)
+    @work(exclusive=True, group=LOAD)
     async def action_load(self) -> None:
         try:
             snapshots = await self.app.client.snapshots()
@@ -165,7 +165,7 @@ class JobsScreen(Screen):
     def on_screen_resume(self) -> None:
         self.action_load()
 
-    @work(exclusive=True)
+    @work(exclusive=True, group=LOAD)
     async def action_load(self) -> None:
         try:
             jobs = await self.app.client.jobs(self.host["id"] if self.host else None)
@@ -226,7 +226,7 @@ class JobScreen(Screen):
             return bool(job)
         return True
 
-    @work(exclusive=True)
+    @work(exclusive=True, group=LOAD)
     async def load(self) -> None:
         info = self.query_one("#info", Static)
         try:
@@ -315,7 +315,7 @@ class LogScreen(Screen):
         self.query_one(VerticalScroll).focus()
         self.action_load()
 
-    @work(exclusive=True)
+    @work(exclusive=True, group=LOAD)
     async def action_load(self) -> None:
         try:
             log = await self.app.client.job_log(self.job_id)
