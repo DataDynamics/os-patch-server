@@ -2,7 +2,8 @@
 # 다른 스크립트가 source로 불러오는 공통 설정.
 set -euo pipefail
 
-ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+# 심볼릭 링크를 거쳐 실행해도 같은 경로가 되어야 실행 중인 서버를 찾을 수 있다.
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 VENV="$ROOT/var/venv"
 PYTHON="$VENV/bin/python"
 PID_FILE="$ROOT/var/run/server.pid"
