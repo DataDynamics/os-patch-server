@@ -3,6 +3,7 @@
 폐쇄망 서버의 보안 패치를 일괄 적용하는 Server와 Agent입니다.
 
 - **지원 OS:** CentOS 7, Rocky 8/9/10
+- **사용자 매뉴얼:** [docs/manual.md](docs/manual.md)
 - **설계 문서:** [design/architecture.md](design/architecture.md)
 
 현재 구현 범위:
@@ -32,6 +33,7 @@
 | `config/config.yaml` | Server와 TUI 설정 |
 | `src/` | 소스 코드, systemd unit, 테스트 |
 | `package/` | 폐쇄망 설치용 wheel, Agent 설치 파일, OS 패키지 |
+| `docs/` | 사용자 매뉴얼 |
 | `design/` | 설계 문서 |
 | `db/` | SQLite DB 파일. Git 제외 |
 | `repo/` | 반입한 RPM(`config.yaml`의 `repo.path`). Git 제외 |
