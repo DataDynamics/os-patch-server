@@ -32,6 +32,9 @@ class AdminClient:
             raise ApiError(f"{response.status_code}: {detail}")
         return response.json() if response.content else None
 
+    async def settings(self) -> dict:
+        return await self._call("GET", "/admin/v1/settings")
+
     async def hosts(self, query: str = "") -> list[dict]:
         return await self._call("GET", "/admin/v1/hosts", params={"q": query})
 

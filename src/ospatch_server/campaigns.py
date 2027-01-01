@@ -93,11 +93,31 @@ def _withdraw(db: Connection, campaign: dict, column: str, message: str) -> None
             _set_member(db, member, column, None)
 
 
-def create(db: Connection, req: dict, actor: str, ip: str | None) -> str:
+def disable_reboots(db: Connection) -> None:
+    """재부팅을 허용하지 않는 설정으로 시작할 때, 허용하던 때에 만든 재부팅이 실행되지 않게 한다."""
+    for row in db.execute(
+            f"SELECT id FROM campaigns WHERE reboot != 'never' AND state NOT IN {FINAL_SQL}").fetchall():
+        campaign = _get(db, row["id"])
+        _withdraw(db, campaign, "reboot_job_id", jobs.REBOOT_DISABLED)
+        db.execute("UPDATE campaigns SET reboot = 'never' WHERE id = ?", (campaign["id"],))
+        audit(db, SYSTEM, "campaign.reboot", campaign["id"], None, hostname=campaign["name"],
+              status="재부팅 비활성화: 설치 후 재부팅하지 않음으로 변경")
+        log.warning("재부팅이 비활성화되어 일괄 배포 %r에서 재부팅을 하지 않습니다", campaign["name"])
+    for job in db.execute("SELECT id, hostname FROM jobs WHERE type = ? AND state = 'PENDING'",
+                          (jobs.REBOOT,)).fetchall():
+        jobs.withdraw(db, job["id"], jobs.REBOOT_DISABLED)
+        audit(db, SYSTEM, "job.cancel", job["id"], None, hostname=job["hostname"], status="CANCELLED")
+        log.warning("재부팅이 비활성화되어 대기 중인 재부팅을 취소했습니다: %s", job["hostname"])
+
+
+def create(db: Connection, req: dict, actor: str, ip: str | None, *,
+           reboot_enabled: bool = False) -> str:
     host_ids = list(dict.fromkeys(req["host_ids"]))
     canaries = set(req["canary_host_ids"])
     if not canaries <= set(host_ids):
         raise ServiceError(422, "카나리 서버는 배포 대상 중에서 골라야 합니다")
+    if req["reboot"] != "never":
+        jobs.require_reboot(reboot_enabled)
     ready = {snapshot["id"] for snapshot in snapshots.list_ready(db)}
     if missing := set(req["plan"]["snapshots"]) - ready:
         raise ServiceError(409, f"사용할 수 없는 스냅샷입니다: {', '.join(sorted(missing))}")
@@ -193,7 +213,8 @@ def _pause(db: Connection, campaign: dict, message: str, actor: str = SYSTEM,
     _set_state(db, campaign, "PAUSED", message, actor, ip)
 
 
-def _issue(db: Connection, campaign: dict, member: dict, expire_minutes: int) -> bool:
+def _issue(db: Connection, campaign: dict, member: dict, expire_minutes: int,
+           reboot_enabled: bool) -> bool:
     """작업을 하나 만든다. 다른 작업이 진행 중인 서버는 다음 차례에 다시 시도한다."""
     if jobs.active_job(db, member["host_id"]):
         return False
@@ -216,7 +237,8 @@ def _issue(db: Connection, campaign: dict, member: dict, expire_minutes: int) ->
             _set_member(db, member, "plan_job_id", job_id)
         elif member["state"] == "REBOOT_WAIT":
             job_id = jobs.create_reboot(db, member["host_id"], campaign["approved_by"], None,
-                                        expire_minutes, campaign["id"])
+                                        expire_minutes, campaign["id"],
+                                        reboot_enabled=reboot_enabled)
             _set_member(db, member, "reboot_job_id", job_id)
         else:
             job_id, _ = jobs.create_apply(db, member["plan_job_id"], campaign["approved_by"], None,
@@ -228,7 +250,7 @@ def _issue(db: Connection, campaign: dict, member: dict, expire_minutes: int) ->
     return True
 
 
-def advance(db: Connection, expire_minutes: int) -> list[str]:
+def advance(db: Connection, expire_minutes: int, *, reboot_enabled: bool = False) -> list[str]:
     """끝나지 않은 모든 일괄 배포를 진행시키고, 새 작업이 생긴 서버의 ID를 돌려준다.
 
     여러 번 호출해도 안전하다. 상태는 모두 DB에 있어 Server를 재시작해도 이어진다.
@@ -239,26 +261,27 @@ def advance(db: Connection, expire_minutes: int) -> list[str]:
             " ORDER BY created_at").fetchall():
         campaign = _get(db, row["id"])
         step = _advance_plan if campaign["state"] == "PLANNING" else _advance_apply
-        issued += step(db, campaign, expire_minutes)
+        issued += step(db, campaign, expire_minutes, reboot_enabled)
     return issued
 
 
 def _issue_up_to(db: Connection, campaign: dict, members: list[dict], limit: int,
-                 expire_minutes: int) -> list[str]:
+                 expire_minutes: int, reboot_enabled: bool) -> list[str]:
     issued: list[str] = []
     for member in members:
         if len(issued) >= limit:
             break
-        if _issue(db, campaign, member, expire_minutes):
+        if _issue(db, campaign, member, expire_minutes, reboot_enabled):
             issued.append(member["host_id"])
     return issued
 
 
-def _advance_plan(db: Connection, campaign: dict, expire_minutes: int) -> list[str]:
+def _advance_plan(db: Connection, campaign: dict, expire_minutes: int,
+                  reboot_enabled: bool) -> list[str]:
     members = _members(db, campaign["id"])
     running = sum(m["state"] == "PLANNING" for m in members)
     issued = _issue_up_to(db, campaign, [m for m in members if m["state"] == "PLAN_WAIT"],
-                          PLAN_PARALLEL - running, expire_minutes)
+                          PLAN_PARALLEL - running, expire_minutes, reboot_enabled)
     states = [m["state"] for m in _members(db, campaign["id"])]
     if "PLAN_WAIT" not in states and "PLANNING" not in states:
         if "READY" in states:
@@ -268,7 +291,8 @@ def _advance_plan(db: Connection, campaign: dict, expire_minutes: int) -> list[s
     return issued
 
 
-def _advance_apply(db: Connection, campaign: dict, expire_minutes: int) -> list[str]:
+def _advance_apply(db: Connection, campaign: dict, expire_minutes: int,
+                   reboot_enabled: bool) -> list[str]:
     members = _members(db, campaign["id"])
     waiting = [m for m in members if m["state"] == "READY"]
     active = [m for m in members if m["apply_state"] and m["state"] not in DONE
@@ -293,7 +317,7 @@ def _advance_apply(db: Connection, campaign: dict, expire_minutes: int) -> list[
 
     # 설치한 서버의 재부팅을 새 서버의 설치보다 먼저 한다. 동시 설치 수에는 이미 포함되어 있다.
     rebooting = _issue_up_to(db, campaign, [m for m in active if m["state"] == "REBOOT_WAIT"],
-                             len(active), expire_minutes)
+                             len(active), expire_minutes, reboot_enabled)
     if not campaign["canary_done"]:
         canaries = _canaries(members)
         if all(_settled(m) for m in canaries):
@@ -310,7 +334,7 @@ def _advance_apply(db: Connection, campaign: dict, expire_minutes: int) -> list[
         else:
             waiting = [m for m in waiting if m["canary"]]
     return rebooting + _issue_up_to(
-        db, campaign, waiting, campaign["parallel"] - len(active), expire_minutes)
+        db, campaign, waiting, campaign["parallel"] - len(active), expire_minutes, reboot_enabled)
 
 
 def _view(db: Connection, campaign: dict, members: list[dict]) -> dict:

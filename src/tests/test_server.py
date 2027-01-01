@@ -116,7 +116,48 @@ def test_snapshot_plan(client, tmp_path):
 
 def test_default_config_is_valid():
     config = load_config(DEFAULT_CONFIG)
+    assert config.reboot.enabled is False and Config().reboot.enabled is False
     assert config.local_url().endswith(f":{config.server.port}")
+
+
+@pytest.mark.parametrize("value", ["true", 1, None])
+def test_reboot_option_must_be_boolean(value):
+    with pytest.raises(ValueError):
+        Config.model_validate({"reboot": {"enabled": value}})
+
+
+def test_reboot_option(tmp_path):
+    """허용하던 때에 만든 재부팅까지, 비활성화하고 재시작하면 어떤 경로로도 전달되지 않는다."""
+    migrate(tmp_path / "test.db")
+
+    def start(**options):
+        config = Config.model_validate({
+            "agent": {"poll_timeout_seconds": 1}, "repo": {"path": str(tmp_path / "repo")}, **options})
+        return TestClient(create_app(config, Database(tmp_path / "test.db")), client=("127.0.0.1", 50000))
+
+    machine = uuid.uuid4().hex
+    body = {"machine_id": machine, "agent_version": "0.4.0", "active_jobs": []}
+    with start(reboot={"enabled": True}) as client:
+        assert client.get("/admin/v1/settings").json() == {"reboot_enabled": True}
+        enrolled = client.post("/agent/v1/enroll", json={
+            **identity(), "agent_version": "0.4.0", "machine_id": machine}).json()
+        host, auth = enrolled["host_id"], {"Authorization": "Bearer " + enrolled["token"]}
+        client.post(f"/admin/v1/hosts/{host}/approve", headers=ADMIN)
+        job = client.post(f"/admin/v1/hosts/{host}/reboot", headers=ADMIN).json()["id"]
+    with start() as client:
+        assert client.get("/admin/v1/settings").json() == {"reboot_enabled": False}
+        assert client.get(f"/admin/v1/jobs/{job}").json()["state"] == "CANCELLED"
+        assert client.post("/agent/v1/poll", json=body, headers=auth).json()["job"] is None
+        denied = client.post(f"/admin/v1/hosts/{host}/reboot", headers=ADMIN)
+        assert denied.status_code == 403 and "reboot.enabled" in denied.json()["detail"]
+        campaign = {"name": "c", "host_ids": [host], "canary_host_ids": [host], "plan": {"mode": "all"}}
+        for policy, status in (("always", 403), ("if_required", 403), ("never", 201)):
+            assert client.post("/admin/v1/campaigns", json={**campaign, "reboot": policy},
+                               headers=ADMIN).status_code == status
+    with start(reboot={"enabled": True}) as client:
+        client.post(f"/admin/v1/jobs/{client.get('/admin/v1/jobs').json()[0]['id']}/cancel", headers=ADMIN)
+        assert client.post(f"/admin/v1/hosts/{host}/reboot", headers=ADMIN).status_code == 201
+        assert client.post("/agent/v1/poll", json=body, headers=auth).json()["job"]["type"] == "host.reboot"
 
 
 def test_campaign_api(client):

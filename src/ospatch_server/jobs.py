@@ -21,6 +21,8 @@ SNAPSHOT_AGENT_VERSION = (0, 3, 0)
 REBOOT_AGENT_VERSION = (0, 4, 0)
 # 이전 Agent는 정밀 점검 요청을 무시하고 목록만 계산한다.
 TEST_AGENT_VERSION = (0, 5, 0)
+REBOOT_DISABLED = ("재부팅이 비활성화되어 있습니다. Patch Server의 config.yaml에서 reboot.enabled를"
+                   " 확인하십시오")
 
 
 def _event(db: Connection, job_id: str, state: str, message: str) -> None:
@@ -103,8 +105,14 @@ def create_plan(db: Connection, host_id: str, params: dict, actor: str, ip: str 
     return _create(db, host_id, PLAN, params, actor, ip, expire_minutes, None, campaign_id)
 
 
+def require_reboot(enabled: bool) -> None:
+    if not enabled:
+        raise ServiceError(403, REBOOT_DISABLED)
+
+
 def create_reboot(db: Connection, host_id: str, actor: str, ip: str | None, expire_minutes: int,
-                  campaign_id: str | None = None) -> str:
+                  campaign_id: str | None = None, *, reboot_enabled: bool = False) -> str:
+    require_reboot(reboot_enabled)
     return _create(db, host_id, REBOOT, {}, actor, ip, expire_minutes, None, campaign_id)
 
 
@@ -165,7 +173,8 @@ def needs_dispatch(job: dict | None, active_jobs: list[str] | None, first: bool)
     return job["state"] in ("PENDING", "DISPATCHED", "UNKNOWN") or first
 
 
-def dispatch(db: Connection, host_id: str, active_jobs: list[str], first: bool) -> dict | None:
+def dispatch(db: Connection, host_id: str, active_jobs: list[str], first: bool, *,
+             reboot_enabled: bool = False) -> dict | None:
     """Agent에 줄 작업을 정한다.
 
     응답이 유실될 수 있으므로 Agent가 보고한 적 없는 작업은 다시 전달한다.
@@ -185,6 +194,14 @@ def dispatch(db: Connection, host_id: str, active_jobs: list[str], first: bool) 
         return None
     if timestamp() > job["expires_at"]:
         _finish(db, job["id"], "EXPIRED", None, "시작 기한이 지났습니다")
+        return None
+    if job["type"] == REBOOT and not reboot_enabled:
+        # 허용하던 때에 전달했지만 Agent가 받지 못한 작업이다. 다시 전달하지 않는다.
+        # 낡은 active_jobs로는 Agent가 받았는지 알 수 없으므로 다음 요청에서 판단한다.
+        if first or job["state"] == "PENDING":
+            _finish(db, job["id"], "CANCELLED", None, REBOOT_DISABLED)
+            db.execute("UPDATE campaign_hosts SET reboot_job_id = NULL WHERE reboot_job_id = ?",
+                       (job["id"],))
         return None
     if job["state"] != "DISPATCHED":
         db.execute("UPDATE jobs SET state = 'DISPATCHED', dispatched_at = ? WHERE id = ?",

@@ -82,7 +82,19 @@ class ActionScreen(Screen):
     @work
     async def action_reboot(self) -> None:
         host = self.current_host()
-        if host is None or not await self.app.push_screen_wait(ConfirmScreen(
+        if host is None:
+            return
+        try:
+            # 다른 PC의 config.yaml은 Server와 다를 수 있으므로 항상 Server에 묻는다.
+            settings = await self.app.client.settings()
+        except ApiError as exc:
+            self.notify(str(exc), severity="error", markup=False)
+            return
+        if not settings["reboot_enabled"]:
+            self.notify("재부팅이 비활성화되어 있습니다. Patch Server의 config.yaml에서 reboot.enabled를 "
+                        "확인하십시오", severity="error", markup=False)
+            return
+        if not await self.app.push_screen_wait(ConfirmScreen(
             f"{host['hostname']} ({host['ip_address'] or '-'})\n\n서버를 재부팅합니다. 실행 중인 서비스가 "
             "모두 중단됩니다.\n실행하시겠습니까?")):
             return
@@ -226,9 +238,11 @@ class HostsScreen(ActionScreen):
             self.notify("먼저 space로 서버를 선택하십시오", severity="warning")
             return
         try:
+            settings = await self.app.client.settings()
             snapshots = await self.app.client.snapshots()
             hosts = sorted(self.marked.values(), key=lambda host: host["hostname"])
-            request = await self.app.push_screen_wait(CampaignPlanScreen(hosts, snapshots))
+            request = await self.app.push_screen_wait(
+                CampaignPlanScreen(hosts, snapshots, settings["reboot_enabled"]))
             if request is None:
                 return
             campaign_id = await self.app.client.create_campaign(request)

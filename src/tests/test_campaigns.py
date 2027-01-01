@@ -10,6 +10,8 @@ PLAN = {"mode": "all", "packages": [], "exclude": [], "repos": [], "snapshots": 
 
 
 class Fleet(Env):
+    reboot_enabled = True
+
     def __init__(self, path, count=5):
         super().__init__(path)
         self.hosts = [(self.token, self.host_id)] + [self.add_host() for _ in range(count - 1)]
@@ -20,12 +22,13 @@ class Fleet(Env):
         ids = hosts or self.ids
         req = {"name": "정기", "host_ids": ids, "canary_host_ids": ids[:canary], "parallel": 2,
                "max_failures": 0, "pause_after_canary": True, "reboot": "never", "plan": plan, **options}
-        self.campaign = self.write(campaigns.create, req, "kim", None)
+        self.campaign = self.write(campaigns.create, req, "kim", None,
+                                   reboot_enabled=self.reboot_enabled)
         self.advance()
         return self.campaign
 
     def advance(self):
-        return self.write(campaigns.advance, 60)
+        return self.write(campaigns.advance, 60, reboot_enabled=self.reboot_enabled)
 
     def act(self, action):
         self.write(campaigns.act, self.campaign, action, "lee", None)
@@ -48,7 +51,7 @@ class Fleet(Env):
             return [i for i in self.ids if (j := jobs.active_job(db, i)) and j["type"] == kind]
 
     def finish(self, host_id, **outcome):
-        spec = self.write(jobs.dispatch, host_id, [], True)
+        spec = self.write(jobs.dispatch, host_id, [], True, reboot_enabled=self.reboot_enabled)
         self.report(spec["id"], "PRECHECK", result=result(**outcome), token=self.tokens[host_id])
         self.advance()
 
@@ -276,3 +279,45 @@ def test_reboot_follows_install(fleet):
     fleet.act("resume")
     fleet.finish(ids[3], changes=[CHANGE], reboot_required=False)
     assert fleet.state == "COMPLETED" and "성공 3대, 실패 1대" in fleet.view()["message"]
+
+
+def reboot_policy(fleet):
+    return fleet.view()["reboot"]
+
+
+def test_reboot_campaign_is_blocked(fleet):
+    fleet.reboot_enabled = False
+    for policy in ("if_required", "always"):
+        raises(403, lambda: fleet.start(reboot=policy))
+    fleet.start()
+    assert fleet.state == "PLANNING"
+
+
+@pytest.mark.parametrize("delivered", [False, True])
+def test_disabling_reboot_keeps_installing(fleet, delivered):
+    """재부팅을 비활성화하고 Server를 재시작해도 진행 중인 배포는 재부팅 없이 이어진다."""
+    ids = fleet.ids
+    fleet.ready(reboot="always", parallel=1, pause_after_canary=False)
+    fleet.finish(ids[0], changes=[CHANGE], reboot_required=True)
+    assert fleet.active(jobs.REBOOT) == ids[:1]
+    if delivered:  # 응답이 유실되어 Agent는 받지 못했다
+        fleet.write(jobs.dispatch, ids[0], [], True, reboot_enabled=True)
+    fleet.reboot_enabled = False
+    fleet.write(campaigns.disable_reboots)
+    assert reboot_policy(fleet) == "never"
+    assert fleet.write(jobs.dispatch, ids[0], [], True, reboot_enabled=False) is None
+    fleet.advance()
+    assert fleet.host_state(ids[0]) == "SUCCEEDED" and fleet.active(jobs.REBOOT) == []
+    for host_id in ids[1:]:
+        assert fleet.active() == [host_id]
+        fleet.finish(host_id, changes=[CHANGE], reboot_required=True)
+    assert fleet.state == "COMPLETED" and "성공 5대, 실패 0대" in fleet.view()["message"]
+    with fleet.database.read() as db:
+        assert [a["actor"] for a in service.list_audit(db, 50, "campaign.reboot", None)] == ["system"]
+
+
+def test_disabling_reboot_cancels_waiting_job(fleet):
+    job = fleet.write(jobs.create_reboot, fleet.host_id, "kim", None, 60, reboot_enabled=True)
+    plan = fleet.write(jobs.create_plan, fleet.ids[1], PLAN, "kim", None, 60)
+    fleet.write(campaigns.disable_reboots)
+    assert fleet.job(job)["state"] == "CANCELLED" and fleet.job(plan)["state"] == "PENDING"

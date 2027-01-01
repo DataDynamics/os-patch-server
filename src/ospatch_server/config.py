@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG = PROJECT_ROOT / "config" / "config.yaml"
@@ -59,6 +59,11 @@ class JobsConfig(Section):
     unknown_after_seconds: int = Field(900, ge=120)
 
 
+class RebootConfig(Section):
+    # 위험한 작업이므로 따로 허용해야 하고, true/false가 아닌 값은 해석하지 않고 거부한다.
+    enabled: StrictBool = False
+
+
 class TuiConfig(Section):
     server_url: str | None = None
     refresh_seconds: int = Field(10, ge=2)
@@ -74,6 +79,7 @@ class Config(Section):
     enrollment: EnrollmentConfig = EnrollmentConfig()
     agent: AgentConfig = AgentConfig()
     jobs: JobsConfig = JobsConfig()
+    reboot: RebootConfig = RebootConfig()
     tui: TuiConfig = TuiConfig()
 
     def local_url(self) -> str:

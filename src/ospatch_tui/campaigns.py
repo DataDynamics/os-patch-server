@@ -35,9 +35,10 @@ def counts_text(counts: dict) -> Text:
 class CampaignPlanScreen(PlanScreen):
     """미리 보기 조건에 배포 순서와 중단 기준을 더한 입력 화면."""
 
-    def __init__(self, hosts: list[dict], snapshots: list[dict]) -> None:
+    def __init__(self, hosts: list[dict], snapshots: list[dict], reboot_enabled: bool) -> None:
         super().__init__(hosts[0], snapshots)
         self.hosts = hosts
+        self.reboot_enabled = reboot_enabled
 
     def title_text(self) -> str:
         return f"일괄 배포: 서버 {len(self.hosts)}대 (먼저 변경 목록만 계산하고, 승인해야 설치)"
@@ -51,8 +52,9 @@ class CampaignPlanScreen(PlanScreen):
             (Text(f"{h['hostname']}  {h['os_id']} {h['os_version']}"), h["id"], index == 0)
             for index, h in enumerate(self.hosts)], id="canary")
         yield Checkbox("카나리가 끝나면 멈추고 확인을 기다림", value=True, id="pause")
-        yield Static("설치에 성공한 서버의 재부팅")
-        with RadioSet(id="reboot"):
+        yield Static("설치에 성공한 서버의 재부팅" if self.reboot_enabled else
+                     "설치에 성공한 서버의 재부팅 (Patch Server의 reboot.enabled가 false라 선택할 수 없음)")
+        with RadioSet(id="reboot", disabled=not self.reboot_enabled):
             for index, label in enumerate(REBOOTS.values()):
                 yield RadioButton(label, value=index == 0)
         yield Static("동시에 설치할 서버 수 (재부팅이 끝날 때까지 포함)")

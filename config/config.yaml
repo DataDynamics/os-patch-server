@@ -44,6 +44,11 @@ jobs:
   # 작업 중인 서버와 이 시간 동안 연락이 끊기면 결과를 알 수 없음(UNKNOWN)으로 표시한다.
   unknown_after_seconds: 900
 
+reboot:
+  # 대상 서버의 재부팅을 허용할지 정한다. false면 TUI, API, 일괄 배포 어디에서도 재부팅할 수 없다.
+  # 바꾼 뒤에는 Patch Server를 재시작해야 적용된다.
+  enabled: false
+
 tui:
   # 기본값은 이 서버의 server.port다. 다른 PC에서 TUI를 실행할 때만 지정한다.
   # server_url: http://10.0.0.10:11111

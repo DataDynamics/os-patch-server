@@ -73,6 +73,11 @@ class InventoryRequest(BaseModel):
     packages: list[PackageIn] = Field(min_length=1, max_length=50000)
 
 
+class SettingsOut(BaseModel):
+    """TUI가 화면을 정하는 데 쓰는 Server 설정."""
+    reboot_enabled: bool
+
+
 class HostOut(BaseModel):
     id: uuid.UUID
     machine_id: str

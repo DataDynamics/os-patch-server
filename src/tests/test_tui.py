@@ -5,7 +5,7 @@ import pytest
 
 pytest.importorskip("textual")
 pytest.importorskip("httpx")
-from textual.widgets import Checkbox, DataTable, Input, SelectionList, Static  # noqa: E402
+from textual.widgets import Checkbox, DataTable, Input, RadioSet, SelectionList, Static  # noqa: E402
 
 from ospatch_tui.app import AuditScreen, HostScreen, PatchApp  # noqa: E402
 from ospatch_tui.campaigns import CampaignPackagesScreen, CampaignScreen, CampaignsScreen  # noqa: E402
@@ -27,6 +27,12 @@ class FakeClient:
         self.actions, self.fail = [], False
         self.campaign_state = "REVIEW"
         self.job_state = "SUCCEEDED"
+        self.reboot_enabled = True
+
+    async def settings(self):
+        if self.fail:
+            raise ApiError("연결 실패")
+        return {"reboot_enabled": self.reboot_enabled}
 
     async def hosts(self, query=""):
         if self.fail:
@@ -301,6 +307,45 @@ def test_reboot_requires_confirmation():
         await pilot.click("#yes")
         await settle(pilot)
         assert client.actions == [("reboot", "1")] and isinstance(app.screen, JobScreen)
+    run(scenario)
+
+
+@pytest.mark.parametrize("fail", [False, True])
+def test_reboot_is_blocked(fail):
+    """비활성화했거나 설정을 확인하지 못하면 목록과 상세 화면 모두 확인 창조차 열지 않는다."""
+    async def scenario(app, client, pilot):
+        client.reboot_enabled, client.fail = fail, fail
+        for _ in range(2):
+            screen = app.screen
+            await pilot.press("e")
+            await settle(pilot)
+            assert app.screen is screen and client.actions == []
+            assert ("연결 실패" if fail else "reboot.enabled") in list(app._notifications)[-1].message
+            await pilot.press("enter")
+            await settle(pilot)
+        assert isinstance(app.screen, HostScreen)
+    run(scenario)
+
+
+@pytest.mark.parametrize("enabled, expected", [(True, "always"), (False, "never")])
+def test_campaign_reboot_choice(enabled, expected):
+    async def scenario(app, client, pilot):
+        client.reboot_enabled = enabled
+        client.data = [host(1, status="approved")]
+        app.screen.load()
+        await settle(pilot)
+        await pilot.press("m", "b")
+        await settle(pilot)
+        choices = app.screen.query_one("#reboot", RadioSet)
+        assert choices.disabled is not enabled
+        choices.scroll_visible(animate=False)
+        await pilot.pause()
+        await pilot.click(list(choices.children)[2])
+        await pilot.pause()
+        app.screen.query_one("#name", Input).value = "정기"
+        app.screen.query_one("#yes").press()
+        await settle(pilot)
+        assert client.actions[0][1]["reboot"] == expected
     run(scenario)
 
 

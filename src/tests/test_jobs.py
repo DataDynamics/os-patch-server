@@ -26,15 +26,15 @@ class Env:
             service.host_action(db, created["host_id"], "approve", "t", None)
         return created["token"], created["host_id"]
 
-    def write(self, func, *args):
+    def write(self, func, *args, **options):
         with self.database.write() as db:
-            return func(db, *args)
+            return func(db, *args, **options)
 
     def plan(self, expire=60):
         return self.write(jobs.create_plan, self.host_id, ALL, "kim", None, expire)
 
-    def dispatch(self, active=(), first=True):
-        return self.write(jobs.dispatch, self.host_id, list(active), first)
+    def dispatch(self, active=(), first=True, **options):
+        return self.write(jobs.dispatch, self.host_id, list(active), first, **options)
 
     def report(self, job_id, *states, start=1, result=None, log=None, token=None):
         events = [{"seq": start + i, "state": s, "message": "", "time": ""}
@@ -177,14 +177,31 @@ def test_history_is_protected(env, sql):
 
 
 def test_reboot_job(env):
-    job = env.write(jobs.create_reboot, env.host_id, "kim", None, 60)
-    assert env.dispatch()["type"] == "host.reboot"
+    job = env.write(jobs.create_reboot, env.host_id, "kim", None, 60, reboot_enabled=True)
+    assert env.dispatch(reboot_enabled=True)["type"] == "host.reboot"
     env.report(job, "PRECHECK", "REBOOTING")
     assert env.job(job)["state"] == "REBOOTING"
     env.report(job, "VERIFYING", start=3, result=result())
     assert env.job(job)["state"] == "SUCCEEDED"
     _, old = env.add_host("0.3.2")
-    raises(409, env.write, jobs.create_reboot, old, "kim", None, 60)
+    with pytest.raises(service.ServiceError) as caught:
+        env.write(jobs.create_reboot, old, "kim", None, 60, reboot_enabled=True)
+    assert caught.value.status == 409
+
+
+def test_reboot_is_blocked_by_default(env):
+    raises(403, env.write, jobs.create_reboot, env.host_id, "kim", None, 60)
+    with env.database.read() as db:
+        assert jobs.list_jobs(db, None, 10) == []
+
+
+def test_undelivered_reboot_is_not_sent_again(env):
+    """허용하던 때에 전달했지만 Agent가 받지 못한 재부팅은 비활성화한 뒤 다시 전달하지 않는다."""
+    job = env.write(jobs.create_reboot, env.host_id, "kim", None, 60, reboot_enabled=True)
+    assert env.dispatch(reboot_enabled=True)
+    assert env.dispatch([job]) is None and env.job(job)["state"] == "DISPATCHED"  # Agent가 받았다
+    assert env.dispatch(first=False) is None and env.job(job)["state"] == "DISPATCHED"
+    assert env.dispatch() is None and env.job(job)["state"] == "CANCELLED"
 
 
 def test_migration_keeps_history(tmp_path, monkeypatch):

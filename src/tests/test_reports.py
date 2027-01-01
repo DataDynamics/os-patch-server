@@ -18,7 +18,7 @@ def fleet(tmp_path):
             return next(j["id"] for j in jobs.list_jobs(db, fleet.host_id, 9) if j["type"] == jobs.PLAN)
 
     def finish_job(**outcome):
-        job_id = fleet.write(jobs.dispatch, fleet.host_id, [], True)["id"]
+        job_id = fleet.write(jobs.dispatch, fleet.host_id, [], True, reboot_enabled=True)["id"]
         fleet.report(job_id, "PRECHECK", result=result(**outcome))
 
     fleet.last_plan, fleet.finish_job = last_plan, finish_job
@@ -96,7 +96,7 @@ def test_single_jobs(fleet):
     fleet.finish_job(changes=[CHANGE])
     fleet.make()
     assert len(fleet.names()) == 1 and "성공 1대" in text(fleet, "결과")
-    fleet.write(jobs.create_reboot, fleet.host_id, "kim", None, 60)
+    fleet.write(jobs.create_reboot, fleet.host_id, "kim", None, 60, reboot_enabled=True)
     fleet.finish_job()
     fleet.make()
     assert len(fleet.names()) == 2 and any("재부팅" in name for name in fleet.names())

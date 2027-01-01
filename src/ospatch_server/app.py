@@ -36,12 +36,14 @@ ClientIp = Annotated[str | None, Depends(client_ip)]
 def create_app(config: Config, database: Database) -> FastAPI:
     notifier = Notifier()
     presence = Presence()
+    reboot_enabled = config.reboot.enabled
 
     def advance_campaigns() -> None:
         """일괄 배포를 진행시킨다. 실패해도 다음 주기에 다시 하므로 호출한 요청은 성공으로 둔다."""
         try:
             with database.write() as db:
-                issued = campaigns.advance(db, config.jobs.expire_minutes)
+                issued = campaigns.advance(
+                    db, config.jobs.expire_minutes, reboot_enabled=reboot_enabled)
         except Exception:
             log.exception("일괄 배포를 진행하지 못했습니다. 다음 주기에 다시 시도합니다")
             return
@@ -79,6 +81,10 @@ def create_app(config: Config, database: Database) -> FastAPI:
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        if not reboot_enabled:
+            # 실패하면 시작하지 않는다. 남아 있는 재부팅이 실행되는 것보다 안전하다.
+            with database.write() as db:
+                campaigns.disable_reboots(db)
         notifier.bind(asyncio.get_running_loop())
         tasks = [asyncio.create_task(loop()) for loop in (housekeeping_loop, report_loop)]
         try:
@@ -143,7 +149,8 @@ def create_app(config: Config, database: Database) -> FastAPI:
             spec = None
             if host["status"] == service.APPROVED and jobs.needs_dispatch(job, active_jobs, first):
                 with database.write() as db:
-                    spec = jobs.dispatch(db, host["id"], active_jobs, first)
+                    spec = jobs.dispatch(
+                        db, host["id"], active_jobs, first, reboot_enabled=reboot_enabled)
             return host, spec
 
         host, job = await run_in_threadpool(check, True)
@@ -193,6 +200,10 @@ def create_app(config: Config, database: Database) -> FastAPI:
 
     admin = [Depends(require_admin)]
     offline_after = config.agent.offline_after_seconds
+
+    @app.get("/admin/v1/settings", dependencies=admin)
+    def settings() -> schemas.SettingsOut:
+        return {"reboot_enabled": reboot_enabled}
 
     @app.get("/admin/v1/hosts", dependencies=admin)
     def hosts(q: str = "") -> list[schemas.HostOut]:
@@ -256,7 +267,8 @@ def create_app(config: Config, database: Database) -> FastAPI:
     @app.post("/admin/v1/hosts/{host_id}/reboot", dependencies=admin, status_code=201)
     def create_reboot(host_id: uuid.UUID, ip: ClientIp, actor: Actor = "admin") -> schemas.JobCreated:
         with database.write() as db:
-            job_id = jobs.create_reboot(db, str(host_id), actor, ip, expire)
+            job_id = jobs.create_reboot(
+                db, str(host_id), actor, ip, expire, reboot_enabled=reboot_enabled)
         log.info("재부팅 작업 생성: %s, 서버 %s, 작업자 %r", job_id, host_id, actor)
         notifier.notify(str(host_id))
         return {"id": job_id}
@@ -291,7 +303,8 @@ def create_app(config: Config, database: Database) -> FastAPI:
         for key in ("host_ids", "canary_host_ids"):
             body[key] = [str(host_id) for host_id in body[key]]
         with database.write() as db:
-            campaign_id = campaigns.create(db, body, actor, ip)
+            campaign_id = campaigns.create(
+                db, body, actor, ip, reboot_enabled=reboot_enabled)
         advance_campaigns()
         return {"id": campaign_id}
 
