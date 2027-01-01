@@ -25,6 +25,26 @@
 - 등록 정보와 작업 이력은 SQLite에 저장합니다.
 - 점검·작업 결과 리포트는 `report/`에 저장합니다.
 
+## 주요 화면
+
+전체 화면과 사용 방법은 [사용자 매뉴얼](docs/manual.md)에 있습니다.
+
+**서버 목록:** 연결 상태, 승인 여부, OS, 재부팅 필요 여부를 한 화면에서 확인합니다.
+
+![서버 목록. 5대가 승인을 기다리고 있다](docs/images/manual/main-pending.png)
+
+**패치 미리 보기:** 설치하기 전에 바뀔 패키지와 버전을 확인합니다.
+
+![web-01의 변경 목록. 패키지 86개](docs/images/manual/plan-result.png)
+
+**일괄 배포:** 카나리 서버에 먼저 설치하고 나머지 서버로 넘어갑니다.
+
+![카나리 web-02에 설치하는 중](docs/images/manual/campaign-canary.png)
+
+**결과 리포트:** 서버별 결과와 변경된 패키지를 HTML 파일로 남깁니다.
+
+![일괄 배포 결과 리포트](docs/images/manual/report.png)
+
 ## 디렉터리
 
 | 경로 | 내용 |
